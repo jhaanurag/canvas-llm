@@ -1,6 +1,9 @@
 
+// Model id forwarded by /api/llm to GitHub Copilot (the app's chat model is GPT-4.1).
+export const CHAT_MODEL = 'gpt-4.1-2025-04-14';
+
 type ChatHistoryEntry = {
-    role: 'user' | 'model' | 'assistant';
+    role: 'user' | 'assistant';
     text: string;
 };
 
@@ -18,7 +21,7 @@ const PROXY_UNAVAILABLE_MESSAGE =
 
 export type PromptMode = 'router-spawn' | 'spawn-only' | 'memory-subagent' | 'post-memory';
 
-export async function* streamGeminiResponse(
+export async function* streamChatResponse(
     prompt: string,
     history: ChatHistoryEntry[] = [],
     files: { data: string; mimeType: string }[] = [],
@@ -61,7 +64,7 @@ export async function* streamGeminiResponse(
     }
 
     const body = {
-        model: "gpt-4.1-2025-04-14",
+        model: CHAT_MODEL,
         messages,
         stream: true,
         // Orchestration/subagent instruction text is injected server-side by

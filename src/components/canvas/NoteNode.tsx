@@ -16,23 +16,22 @@ interface NoteNodeProps {
     onDelete: () => void;
     onMouseDown: () => void;
 
-    isBeautifulUI?: boolean;
+    effectsEnabled?: boolean;
     sharpEdges?: boolean;
     zoom?: number;
-    setGlobalSelection: (selection: { text: string; x: number; y: number } | null) => void;
     onAddToContext: (text: string, nodeId: string) => void;
     windowVisibility?: GlobalVisibility;
     onCycleVisibility: () => void;
 }
 
-const NoteNodeComponent = ({ node, updatePos, updateContent, onDelete, onMouseDown, isBeautifulUI = false, sharpEdges = false, setGlobalSelection, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
+const NoteNodeComponent = ({ node, updatePos, updateContent, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
     const [isDragging, setIsDragging] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
     const [isHovered, setIsHovered] = useState(false);
     const [hasFocusWithin, setHasFocusWithin] = useState(false);
     const [contextFeedback, setContextFeedback] = useState(false);
     const showChrome = isHovered || hasFocusWithin || isDragging;
-    const chrome = chromeClasses(resolveVisibility(windowVisibility, node.visibility), showChrome, isBeautifulUI);
+    const chrome = chromeClasses(resolveVisibility(windowVisibility, node.visibility), showChrome, effectsEnabled);
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const controlRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-sm)]';
@@ -177,7 +176,7 @@ const NoteNodeComponent = ({ node, updatePos, updateContent, onDelete, onMouseDo
 
 export const NoteNode = React.memo(NoteNodeComponent, (prev, next) => (
     prev.node === next.node &&
-    prev.isBeautifulUI === next.isBeautifulUI &&
+    prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
     prev.zoom === next.zoom &&
     prev.windowVisibility === next.windowVisibility

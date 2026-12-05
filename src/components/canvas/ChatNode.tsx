@@ -1,13 +1,13 @@
 
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Image from 'next/image';
 import { Node, Message, MemoryEntry } from '@/types';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { streamGeminiResponse, PromptMode } from '@/lib/llm';
+import { streamChatResponse, PromptMode } from '@/lib/llm';
 import { MarkdownMessage } from '@/components/canvas/MarkdownMessage';
 import { v4 as uuidv4 } from 'uuid';
 import { Send, Plus, X, GripVertical, Paperclip, Settings, Contrast, GitBranchPlus, Trash2, ChevronUp, ChevronDown, Brain, Scissors, PencilLine, Archive, LoaderCircle, Sparkles } from 'lucide-react';
@@ -19,6 +19,10 @@ import {
     resolveVisibility,
     type GlobalVisibility,
 } from '@/lib/visibility';
+
+// Protocol lines the orchestrator emits instead of a normal reply (see /api/llm prompt modes).
+const MEMORY_REQUEST_PATTERN = /^\s*\(\(ask_memory:\s*([\s\S]+?)\s*\)\)\s*$/i;
+const SPAWN_CHATS_PATTERN = /^\s*\(\(spawn_chats:\s*([\s\S]+?)\s*\)\)\s*$/i;
 
 interface ChatNodeProps {
     node: Node;
@@ -32,8 +36,7 @@ interface ChatNodeProps {
     onAddToContext: (text: string, nodeId: string) => void;
     onBranchFromMessage: (messageIndex: number) => void;
     onSpawnChats: (specs: { title?: string; prompt: string }[]) => void;
-    setGlobalSelection: (selection: { text: string; x: number; y: number } | null) => void;
-    isBeautifulUI?: boolean;
+    effectsEnabled?: boolean;
     sharpEdges?: boolean;
     animationsEnabled?: boolean;
     markdownEnabled?: boolean;
@@ -54,8 +57,7 @@ const ChatNodeComponent = ({
     onAddToContext,
     onBranchFromMessage,
     onSpawnChats,
-    setGlobalSelection,
-    isBeautifulUI = false,
+    effectsEnabled = false,
     sharpEdges = false,
     animationsEnabled = true,
     markdownEnabled = true,
@@ -63,8 +65,6 @@ const ChatNodeComponent = ({
     windowVisibility = DEFAULT_GLOBAL_VISIBILITY,
     onCycleVisibility,
 }: ChatNodeProps) => {
-    const MEMORY_REQUEST_PATTERN = /^\s*\(\(ask_memory:\s*([\s\S]+?)\s*\)\)\s*$/i;
-    const SPAWN_CHATS_PATTERN = /^\s*\(\(spawn_chats:\s*([\s\S]+?)\s*\)\)\s*$/i;
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const headerButtonRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-xs)]';
@@ -138,10 +138,10 @@ const ChatNodeComponent = ({
     const chrome = chromeClasses(
         hasDraft ? { ...restVisibility, inputBar: 'on' } : restVisibility,
         showChrome,
-        isBeautifulUI,
+        effectsEnabled,
     );
     const hasInitialImageContext = Boolean(node.initialAttachments?.some((file) => file.mimeType.startsWith('image/')));
-    const memoryEntries = node.memoryEntries ?? [];
+    const memoryEntries = useMemo(() => node.memoryEntries ?? [], [node.memoryEntries]);
     const activeStatusLabel = memoryWorkflow?.detail ?? assistantActivity;
 
     useEffect(() => {
@@ -217,14 +217,14 @@ const ChatNodeComponent = ({
 
     const collectStreamText = useCallback(async (
         prompt: string,
-        history: { role: 'user' | 'assistant' | 'model'; text: string }[] = [],
+        history: { role: 'user' | 'assistant'; text: string }[] = [],
         files: { data: string; mimeType: string }[] = [],
         promptOverride?: string,
         promptMode?: PromptMode,
         markdown?: boolean
     ) => {
         let text = '';
-        const stream = streamGeminiResponse(prompt, history, files, promptOverride ?? systemPrompt, promptMode, markdown);
+        const stream = streamChatResponse(prompt, history, files, promptOverride ?? systemPrompt, promptMode, markdown);
         for await (const chunk of stream) {
             text += chunk;
         }
@@ -469,7 +469,7 @@ const ChatNodeComponent = ({
                         text: `Memory subagent: ${memoryAnswer.trim() || 'NOT_FOUND'}`,
                     }
                 ];
-                const finalStream = streamGeminiResponse(
+                const finalStream = streamChatResponse(
                     text,
                     finalHistory,
                     filesToSend,
@@ -503,7 +503,7 @@ const ChatNodeComponent = ({
                 }
             }
         } catch (error) {
-            console.error('Gemini error:', error);
+            console.error('Chat error:', error);
             setAssistantActivity(null);
             setMemoryWorkflow({
                 phase: 'error',
@@ -517,7 +517,7 @@ const ChatNodeComponent = ({
             setAssistantActivity(null);
             setIsSending(false);
         }
-    }, [MEMORY_REQUEST_PATTERN, SPAWN_CHATS_PATTERN, attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, markdownEnabled, memoryEntries.length, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
+    }, [attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, markdownEnabled, memoryEntries.length, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
 
     useEffect(() => {
         if (node.autoSend && node.initialPrompt && node.messages.length === 0) {
@@ -1145,7 +1145,7 @@ const ChatNodeComponent = ({
 export const ChatNode = React.memo(ChatNodeComponent, (prev, next) => (
     prev.node === next.node &&
     prev.node.title === next.node.title &&
-    prev.isBeautifulUI === next.isBeautifulUI &&
+    prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
     prev.zoom === next.zoom &&
     prev.markdownEnabled === next.markdownEnabled &&

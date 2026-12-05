@@ -8,7 +8,6 @@ import { clsx } from 'clsx';
 interface SelectionMenuProps {
     x: number;
     y: number;
-    isBeautifulUI?: boolean;
     sharpEdges?: boolean;
     accentColor?: string;
     onExpand: () => void;
@@ -16,7 +15,7 @@ interface SelectionMenuProps {
     onClose: () => void;
 }
 
-export const SelectionMenu = ({ x, y, isBeautifulUI = false, sharpEdges = false, accentColor, onExpand, onAddToContext, onClose }: SelectionMenuProps) => {
+export const SelectionMenu = ({ x, y, sharpEdges = false, accentColor, onExpand, onAddToContext, onClose }: SelectionMenuProps) => {
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-xl';
     const controlRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-lg';
 

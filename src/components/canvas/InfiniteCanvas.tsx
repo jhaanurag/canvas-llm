@@ -151,8 +151,9 @@ export const InfiniteCanvas = () => {
     const [contextBuffer, setContextBuffer] = useState<ContextItem[]>(() => initialDraft?.contextBuffer ?? []);
     const [globalSelection, setGlobalSelection] = useState<{ text: string; x: number; y: number; nodeId: string } | null>(null);
     const [showCanvasSettings, setShowCanvasSettings] = useState(false);
-    // "Effects" (formerly Beautiful/Fast): shadows, grid and blur. Storage key and values are unchanged.
-    const [isBeautifulUI, setIsBeautifulUI] = useState(true);
+    // "Effects" (formerly Beautiful/Fast): shadows, grid and blur. It is still persisted under the legacy
+    // 'canvas-ui-mode' key with 'beautiful'/'fast' values, so renaming that key would reset existing users' setting.
+    const [effectsEnabled, setEffectsEnabled] = useState(true);
     const [windowVisibility, setWindowVisibility] = useState<GlobalVisibility>(DEFAULT_GLOBAL_VISIBILITY);
     const [snapToGrid, setSnapToGrid] = useState(true);
     const [gridResolution, setGridResolution] = useState(20);
@@ -231,7 +232,7 @@ export const InfiniteCanvas = () => {
 
     useEffect(() => {
         const storedMode = window.localStorage.getItem('canvas-ui-mode');
-        const nextIsBeautifulUI = storedMode === 'beautiful' ? true : storedMode === 'fast' ? false : true;
+        const nextEffectsEnabled = storedMode === 'beautiful' ? true : storedMode === 'fast' ? false : true;
 
         const storedSnap = window.localStorage.getItem('canvas-snap-to-grid');
         const nextSnapToGrid = storedSnap === 'off' ? false : true;
@@ -274,7 +275,7 @@ export const InfiniteCanvas = () => {
         const nextWindowVisibility = parseGlobalVisibility(window.localStorage.getItem(WINDOW_VISIBILITY_STORAGE_KEY));
 
         const raf = requestAnimationFrame(() => {
-            setIsBeautifulUI(nextIsBeautifulUI);
+            setEffectsEnabled(nextEffectsEnabled);
             setWindowVisibility(nextWindowVisibility);
             setSnapToGrid(nextSnapToGrid);
             setGridResolution(nextGridResolution);
@@ -303,7 +304,7 @@ export const InfiniteCanvas = () => {
     useEffect(() => {
         if (!preferencesLoaded) return;
         const timer = window.setTimeout(() => {
-            window.localStorage.setItem('canvas-ui-mode', isBeautifulUI ? 'beautiful' : 'fast');
+            window.localStorage.setItem('canvas-ui-mode', effectsEnabled ? 'beautiful' : 'fast');
             window.localStorage.setItem('canvas-snap-to-grid', snapToGrid ? 'on' : 'off');
             window.localStorage.setItem('canvas-grid-resolution', String(gridResolution));
             window.localStorage.setItem('canvas-edge-mode', sharpEdges ? 'sharp' : 'rounded');
@@ -320,7 +321,7 @@ export const InfiniteCanvas = () => {
             window.localStorage.setItem(WINDOW_VISIBILITY_STORAGE_KEY, JSON.stringify(windowVisibility));
         }, 300);
         return () => clearTimeout(timer);
-    }, [preferencesLoaded, isBeautifulUI, windowVisibility, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, showButtonLabels, animationsEnabled, markdownEnabled, isDarkMode]);
+    }, [preferencesLoaded, effectsEnabled, windowVisibility, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, showButtonLabels, animationsEnabled, markdownEnabled, isDarkMode]);
 
     useEffect(() => {
         if (!preferencesLoaded) return;
@@ -1156,7 +1157,7 @@ export const InfiniteCanvas = () => {
                         updateSystemPrompt={(prompt) => updateNodeSystemPrompt(node.id, prompt)}
                         updateMemoryEntries={(entries) => updateNodeMemoryEntries(node.id, entries)}
                         onDelete={() => deleteNode(node.id)}
-                        isBeautifulUI={isBeautifulUI}
+                        effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
                         animationsEnabled={animationsEnabled}
                         markdownEnabled={markdownEnabled}
@@ -1165,7 +1166,6 @@ export const InfiniteCanvas = () => {
                         onAddToContext={(text) => addToContext(text, node.id)}
                         onBranchFromMessage={(messageIndex) => branchFromChatMessage(node.id, messageIndex)}
                         onSpawnChats={(specs) => spawnChatsFromNode(node.id, specs)}
-                        setGlobalSelection={(sel) => setGlobalSelection(sel ? { ...sel, nodeId: node.id } : null)}
                         onMouseDown={() => bringToFront(node.id)}
                         zoom={zoom}
                     />
@@ -1179,10 +1179,9 @@ export const InfiniteCanvas = () => {
                         updatePos={(x, y) => updateNodePos(node.id, x, y)}
                         updateContent={(content) => updateNodeContent(node.id, content)}
                         onDelete={() => deleteNode(node.id)}
-                        isBeautifulUI={isBeautifulUI}
+                        effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
                         onMouseDown={() => bringToFront(node.id)}
-                        setGlobalSelection={(sel) => setGlobalSelection(sel ? { ...sel, nodeId: node.id } : null)}
                         onAddToContext={addToContext}
                         zoom={zoom}
                         windowVisibility={windowVisibility}
@@ -1197,7 +1196,7 @@ export const InfiniteCanvas = () => {
                         node={node}
                         updatePos={(x, y) => updateNodePos(node.id, x, y)}
                         onDelete={() => deleteNode(node.id)}
-                        isBeautifulUI={isBeautifulUI}
+                        effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
                         onMouseDown={() => bringToFront(node.id)}
                         onAddToContext={addToContext}
@@ -1218,9 +1217,8 @@ export const InfiniteCanvas = () => {
         bringToFront,
         deleteNode,
         nodes,
-        isBeautifulUI,
+        effectsEnabled,
         sharpEdges,
-        setGlobalSelection,
         updateNodeContent,
         updateNodeMemoryEntries,
         updateNodeSystemPrompt,
@@ -1273,7 +1271,7 @@ export const InfiniteCanvas = () => {
             style={{
                 ...cssVars,
                 cursor: isPanning ? 'grabbing' : (isSpacePanning || activeTool === 'hand' ? 'grab' : 'default'),
-                ...(isBeautifulUI
+                ...(effectsEnabled
                     ? {
                         backgroundImage: `linear-gradient(var(--canvas-grid) 1px, transparent 1px), linear-gradient(90deg, var(--canvas-grid) 1px, transparent 1px)`,
                         backgroundPosition: `${offset.x}px ${offset.y}px`,
@@ -1334,10 +1332,10 @@ export const InfiniteCanvas = () => {
                                     "inline-flex h-9 min-w-24 self-start items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold sm:min-w-28 sm:self-auto transition-colors",
                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                                 )}
-                                onClick={() => setIsBeautifulUI((prev) => !prev)}
+                                onClick={() => setEffectsEnabled((prev) => !prev)}
                                 title="Toggle effects"
                             >
-                                {isBeautifulUI ? 'On' : 'Off'}
+                                {effectsEnabled ? 'On' : 'Off'}
                             </button>
                         </div>
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
@@ -1475,7 +1473,7 @@ export const InfiniteCanvas = () => {
                             <div className={clsx(
                                 "flex h-10 items-center gap-1 border p-1",
                                 sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
-                                isBeautifulUI
+                                effectsEnabled
                                     ? "border-border bg-card"
                                     : "border-border bg-muted"
                             )}>
@@ -1647,12 +1645,12 @@ export const InfiniteCanvas = () => {
                             dockContextWidthClass,
                             dockContextOrderClass,
                             panelRadiusClass,
-                            isBeautifulUI
+                            effectsEnabled
                                 ? "border-border"
                                 : "border-border bg-muted",
-                            isBeautifulUI && "shadow-[0_8px_20px_color-mix(in_oklab,var(--foreground)_15%,transparent)]"
+                            effectsEnabled && "shadow-[0_8px_20px_color-mix(in_oklab,var(--foreground)_15%,transparent)]"
                         )}
-                        style={isBeautifulUI ? { backgroundColor: 'var(--card)', color: 'var(--foreground)' } : undefined}
+                        style={effectsEnabled ? { backgroundColor: 'var(--card)', color: 'var(--foreground)' } : undefined}
                     >
                         <div className="flex items-center gap-2">
                             <span className="shrink-0 px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Context:</span>
@@ -1671,7 +1669,7 @@ export const InfiniteCanvas = () => {
                                             className={clsx(
                                                 "flex h-8 shrink-0 items-center gap-1 border px-2.5 text-[11px] hover:border-destructive/40 hover:text-destructive hover:line-through",
                                                 sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
-                                                isBeautifulUI
+                                                effectsEnabled
                                                     ? "border-border bg-card text-foreground"
                                                     : "border-border/80 bg-card text-foreground"
                                             )}
@@ -1682,7 +1680,7 @@ export const InfiniteCanvas = () => {
                                                 <span className={clsx(
                                                     "inline-flex items-center gap-1 border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.08em]",
                                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                                    isBeautifulUI ? "border-foreground/20 bg-card/80" : "border-border bg-card/70"
+                                                    effectsEnabled ? "border-foreground/20 bg-card/80" : "border-border bg-card/70"
                                                 )}>
                                                     <ImageIcon size={10} style={{ color: 'var(--primary)' }} />
                                                     Img
@@ -1700,7 +1698,7 @@ export const InfiniteCanvas = () => {
                                 className={clsx(
                                     "inline-flex h-8 shrink-0 items-center border px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-destructive hover:bg-destructive/10",
                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
-                                    isBeautifulUI
+                                    effectsEnabled
                                         ? "border-destructive/30 bg-card"
                                         : "border-destructive/30 bg-card"
                                 )}
@@ -1716,14 +1714,14 @@ export const InfiniteCanvas = () => {
                         "pointer-events-auto relative z-[2100]",
                         dockMenuWidthClass,
                         dockMenuOrderClass,
-                        isBeautifulUI
+                        effectsEnabled
                             ? ["border border-border/80 bg-card/95 px-2.5 py-1.5 shadow-md backdrop-blur-sm", panelRadiusClass]
                             : "px-0 py-0"
                     )}
                 >
                     <div className="hover-scroll-x overflow-x-auto whitespace-nowrap">
                         <div className="flex w-max items-center justify-center gap-2" style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x' }}>
-                            {isBeautifulUI && (
+                            {effectsEnabled && (
                                 <div className={clsx(
                                     "inline-flex h-8 items-center gap-1.5 border border-border/80 bg-background/80 px-2.5 text-xs font-semibold tracking-wider text-foreground",
                                     sharpEdges ? "rounded-none" : "rounded-lg"
@@ -1735,7 +1733,7 @@ export const InfiniteCanvas = () => {
                             <div className={clsx(
                             "flex h-10 items-center gap-1 border p-1",
                             segmentRadiusClass,
-                            isBeautifulUI
+                            effectsEnabled
                                 ? "border-border bg-card"
                                 : "border-transparent bg-transparent"
                             )}>
@@ -1859,10 +1857,10 @@ export const InfiniteCanvas = () => {
                 <div className={clsx(
                     "fixed right-4 z-[1000] hidden h-32 w-44 overflow-hidden border p-3 backdrop-blur-xl md:block",
                     minimapPositionClass,
-                    isBeautifulUI
+                    effectsEnabled
                         ? (isMinimapHovered || isMinimapDragging ? "opacity-100" : "opacity-78")
                         : "opacity-95",
-                    isBeautifulUI
+                    effectsEnabled
                         ? "border-white/30 shadow-[0_16px_40px_rgba(33,36,41,0.18)]"
                         : (isMinimapHovered || isMinimapDragging
                             ? "border-border bg-secondary/90 shadow-none"
@@ -1878,7 +1876,7 @@ export const InfiniteCanvas = () => {
                     onPointerEnter={() => setIsMinimapHovered(true)}
                     onPointerLeave={() => setIsMinimapHovered(false)}
                     style={{
-                        backgroundColor: isBeautifulUI ? "var(--canvas-glass)" : undefined,
+                        backgroundColor: effectsEnabled ? "var(--canvas-glass)" : undefined,
                         touchAction: 'none',
                     }}
                 >
@@ -1888,7 +1886,7 @@ export const InfiniteCanvas = () => {
                             sharpEdges ? "rounded-none" : "rounded-[28px]"
                         )}
                         style={{
-                            background: isBeautifulUI
+                            background: effectsEnabled
                                 ? `radial-gradient(circle at 32% 28%, color-mix(in oklab, var(--card) 42%, transparent), transparent 38%), radial-gradient(circle at 70% 72%, color-mix(in oklab, var(--primary) 12%, transparent), transparent 45%)`
                                 : undefined,
                         }}
@@ -1952,7 +1950,6 @@ export const InfiniteCanvas = () => {
                 <SelectionMenu
                     x={globalSelection.x}
                     y={globalSelection.y}
-                    isBeautifulUI={isBeautifulUI}
                     sharpEdges={sharpEdges}
                     onExpand={() => {
                         handleBranch(globalSelection.nodeId, globalSelection.text, 'expand', globalSelection.x, globalSelection.y, undefined, true);
@@ -1965,8 +1962,6 @@ export const InfiniteCanvas = () => {
                     onClose={() => setGlobalSelection(null)}
                 />
             )}
-
-            {/* Removed "X nodes selected" banner - unified with context buffer */}
 
             <div
                 className="absolute inset-0"

@@ -13,7 +13,7 @@ interface DrawingNodeProps {
     updatePos: (x: number, y: number) => void;
     onDelete: () => void;
     onMouseDown: () => void;
-    isBeautifulUI?: boolean;
+    effectsEnabled?: boolean;
     sharpEdges?: boolean;
     zoom?: number;
     onAddToContext?: (text: string, sourceNodeId: string, image?: string) => void;
@@ -24,7 +24,7 @@ interface DrawingNodeProps {
 // Theme colour for canvas drawing. Canvas can't read var(), so the computed custom property is used.
 const readThemeVar = (el: HTMLElement, name: string) => getComputedStyle(el).getPropertyValue(name).trim();
 
-const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeautifulUI = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
+const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
@@ -35,7 +35,7 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
     const [contextFeedback, setContextFeedback] = useState(false);
     const showChrome = isHovered || hasFocusWithin || isDragging || isDrawing;
     // The ink is content, so it is never hidden. Only the surface and header follow the visibility setting.
-    const chrome = chromeClasses(resolveVisibility(windowVisibility, node.visibility), showChrome, isBeautifulUI);
+    const chrome = chromeClasses(resolveVisibility(windowVisibility, node.visibility), showChrome, effectsEnabled);
 
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
@@ -271,7 +271,7 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
 
 export const DrawingNode = React.memo(DrawingNodeComponent, (prev, next) => (
     prev.node === next.node &&
-    prev.isBeautifulUI === next.isBeautifulUI &&
+    prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
     prev.zoom === next.zoom &&
     prev.windowVisibility === next.windowVisibility
