@@ -3,7 +3,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Image from 'next/image';
-import { Node, Message, MemoryEntry } from '@/types';
+import { Node, Message, MemoryEntry, NodeRelation } from '@/types';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -24,8 +24,18 @@ import {
 const MEMORY_REQUEST_PATTERN = /^\s*\(\(ask_memory:\s*([\s\S]+?)\s*\)\)\s*$/i;
 const SPAWN_CHATS_PATTERN = /^\s*\(\(spawn_chats:\s*([\s\S]+?)\s*\)\)\s*$/i;
 
+// Joined key so the memo comparator can compare breadcrumb entries by value.
+const breadcrumbKey = (list?: { id: string; title: string }[]) => (
+    list ? list.map((entry) => `${entry.id}\u0001${entry.title}`).join('\u0002') : ''
+);
+
 interface ChatNodeProps {
     node: Node;
+    relation?: NodeRelation;
+    onHoverChange?: (hovered: boolean) => void;
+    // Ancestors root-first, as id + title. Only present when the node has a parent that exists.
+    ancestors?: { id: string; title: string }[];
+    onPanToNode?: (id: string) => void;
     updatePos: (x: number, y: number) => void;
     updateMessages: (messages: Message[]) => void;
     updateTitle: (title: string) => void;
@@ -45,8 +55,55 @@ interface ChatNodeProps {
     onCycleVisibility: () => void;
 }
 
+// Root › … › parent › (the current title follows in the header). With more than 3 levels the middle is shown as …
+function BreadcrumbTrail({ ancestors, className, onPanToNode }: {
+    ancestors: { id: string; title: string }[];
+    className: string;
+    onPanToNode?: (id: string) => void;
+}) {
+    const shown: ({ id: string; title: string } | null)[] = ancestors.length >= 3
+        ? [ancestors[0], null, ancestors[ancestors.length - 1]]
+        : ancestors;
+    return (
+        <nav
+            aria-label="Parent windows"
+            data-no-drag
+            className={clsx("flex min-w-0 shrink items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] font-medium", className)}
+        >
+            {shown.map((entry, index) => (
+                entry === null ? (
+                    <React.Fragment key={`gap-${index}`}>
+                        <span className="shrink-0">…</span>
+                        <span className="shrink-0">›</span>
+                    </React.Fragment>
+                ) : (
+                    <React.Fragment key={entry.id}>
+                        <button
+                            type="button"
+                            data-no-drag
+                            title={entry.title}
+                            className="max-w-[7rem] truncate bg-transparent p-0 cursor-pointer [font:inherit] text-[color:inherit] hover:text-[color:var(--node-accent)]"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onPanToNode?.(entry.id);
+                            }}
+                        >
+                            {entry.title}
+                        </button>
+                        <span className="shrink-0">›</span>
+                    </React.Fragment>
+                )
+            ))}
+        </nav>
+    );
+}
+
 const ChatNodeComponent = ({
     node,
+    relation,
+    onHoverChange,
+    ancestors,
+    onPanToNode,
     updatePos,
     updateMessages,
     updateTitle,
@@ -603,10 +660,12 @@ const ChatNodeComponent = ({
                 width: node.width,
                 height: node.height,
                 zIndex: isDragging ? 100 : 10,
-                opacity: isNodeEntered ? 1 : 0,
+                opacity: isNodeEntered ? (relation === 'dimmed' ? 0.55 : 1) : 0,
                 transform: isNodeEntered ? 'scale(1)' : 'scale(0.92)',
-                transition: animationsEnabled ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out' : undefined,
+                transition: animationsEnabled ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out' : undefined,
                 transformOrigin: '50% 50%',
+                outline: relation === 'related' ? '2px solid var(--node-accent)' : undefined,
+                outlineOffset: relation === 'related' ? 3 : undefined,
             }}
             onMouseEnter={() => {
                 setIsHovered(true);
@@ -614,6 +673,8 @@ const ChatNodeComponent = ({
             onMouseLeave={() => {
                 setIsHovered(false);
             }}
+            onPointerEnter={() => onHoverChange?.(true)}
+            onPointerLeave={() => onHoverChange?.(false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -635,8 +696,15 @@ const ChatNodeComponent = ({
                     )}
                     style={{ touchAction: 'none' }}
                 >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                         <GripVertical size={14} className={clsx("text-muted-foreground", chrome.headerControls)} />
+                        {ancestors && ancestors.length > 0 && (
+                            <BreadcrumbTrail
+                                ancestors={ancestors}
+                                className={chrome.breadcrumb}
+                                onPanToNode={onPanToNode}
+                            />
+                        )}
                         {isEditingTitle ? (
                             <input
                                 data-no-drag
@@ -1154,5 +1222,7 @@ export const ChatNode = React.memo(ChatNodeComponent, (prev, next) => (
     prev.zoom === next.zoom &&
     prev.markdownEnabled === next.markdownEnabled &&
     prev.animationsEnabled === next.animationsEnabled &&
-    prev.windowVisibility === next.windowVisibility
+    prev.windowVisibility === next.windowVisibility &&
+    prev.relation === next.relation &&
+    breadcrumbKey(prev.ancestors) === breadcrumbKey(next.ancestors)
 ));

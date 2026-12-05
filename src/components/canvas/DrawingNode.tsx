@@ -2,7 +2,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect } from 'react';
-import { Node } from '@/types';
+import { Node, NodeRelation } from '@/types';
 import { GripVertical, X, Eraser, Pencil, CheckSquare, Contrast } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { clsx } from 'clsx';
@@ -10,6 +10,9 @@ import { DEFAULT_GLOBAL_VISIBILITY, chromeClasses, describeVisibilityOverride, r
 
 interface DrawingNodeProps {
     node: Node;
+    relation?: NodeRelation;
+    onHoverChange?: (hovered: boolean) => void;
+    animationsEnabled?: boolean;
     updatePos: (x: number, y: number) => void;
     onDelete: () => void;
     onMouseDown: () => void;
@@ -24,7 +27,7 @@ interface DrawingNodeProps {
 // Theme colour for canvas drawing. Canvas can't read var(), so the computed custom property is used.
 const readThemeVar = (el: HTMLElement, name: string) => getComputedStyle(el).getPropertyValue(name).trim();
 
-const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
+const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, updatePos, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
@@ -160,9 +163,15 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, effectsE
                 width: node.width,
                 height: node.height,
                 zIndex: isDragging ? 100 : 10,
+                opacity: relation === 'dimmed' ? 0.55 : undefined,
+                transition: animationsEnabled ? 'opacity 150ms ease-out' : undefined,
+                outline: relation === 'related' ? '2px solid var(--node-accent)' : undefined,
+                outlineOffset: relation === 'related' ? 3 : undefined,
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
+            onPointerEnter={() => onHoverChange?.(true)}
+            onPointerLeave={() => onHoverChange?.(false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -274,5 +283,7 @@ export const DrawingNode = React.memo(DrawingNodeComponent, (prev, next) => (
     prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
     prev.zoom === next.zoom &&
-    prev.windowVisibility === next.windowVisibility
+    prev.windowVisibility === next.windowVisibility &&
+    prev.relation === next.relation &&
+    prev.animationsEnabled === next.animationsEnabled
 ));

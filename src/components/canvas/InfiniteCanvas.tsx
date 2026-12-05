@@ -2,7 +2,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Node, Connection, Message, CanvasState, ContextItem, MemoryEntry } from '@/types';
+import { Node, Connection, Message, CanvasState, ContextItem, MemoryEntry, NodeRelation } from '@/types';
 import { ChatNode } from './ChatNode';
 import { NoteNode } from './NoteNode';
 import { DrawingNode } from './DrawingNode';
@@ -140,6 +140,116 @@ function sanitizeStateForStorage(state: CanvasState): CanvasState {
     };
 }
 
+type ConnectorBox = { id: string; x: number; y: number; width: number; height: number };
+type ConnectorLink = { id: string; parent: ConnectorBox; child: ConnectorBox };
+type AncestorRef = { id: string; title: string };
+
+function toConnectorBox(node: Node): ConnectorBox {
+    return { id: node.id, x: node.x, y: node.y, width: node.width, height: node.height };
+}
+
+// Connections only fill in for nodes that have no parentId (older drafts).
+function fallbackParentIds(connections: Connection[]) {
+    const parents = new Map<string, string>();
+    for (const connection of connections) {
+        if (!parents.has(connection.toId)) parents.set(connection.toId, connection.fromId);
+    }
+    return parents;
+}
+
+function parentIdOf(node: Node, fallback: Map<string, string>) {
+    return node.parentId ?? fallback.get(node.id);
+}
+
+// One link per child whose parent still exists. Links to deleted parents are skipped.
+function buildConnectorLinks(nodes: Node[], connections: Connection[]): ConnectorLink[] {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const fallback = fallbackParentIds(connections);
+    const links: ConnectorLink[] = [];
+    for (const child of nodes) {
+        const parentId = parentIdOf(child, fallback);
+        const parent = parentId && parentId !== child.id ? byId.get(parentId) : undefined;
+        if (!parent) continue;
+        links.push({ id: `${parent.id}>${child.id}`, parent: toConnectorBox(parent), child: toConnectorBox(child) });
+    }
+    return links;
+}
+
+// Ancestors root-first. Stops at a missing node or a cycle, so deleted ancestors are skipped.
+function buildAncestorChain(node: Node, byId: Map<string, Node>, fallback: Map<string, string>): AncestorRef[] {
+    const chain: AncestorRef[] = [];
+    const seen = new Set<string>([node.id]);
+    let parentId = parentIdOf(node, fallback);
+    while (parentId && !seen.has(parentId)) {
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        seen.add(parent.id);
+        chain.unshift({ id: parent.id, title: parent.title?.trim() || 'Untitled' });
+        parentId = parentIdOf(parent, fallback);
+    }
+    return chain;
+}
+
+// Right edge of the parent to the left edge of the child, with horizontal control points.
+// If the child sits to the left, use the nearest edges (parent left, child right) instead.
+function connectorPath(parent: ConnectorBox, child: ConnectorBox) {
+    const goesLeft = child.x + child.width / 2 < parent.x + parent.width / 2;
+    const startX = goesLeft ? parent.x : parent.x + parent.width;
+    const startY = parent.y + parent.height / 2;
+    const endX = goesLeft ? child.x + child.width : child.x;
+    const endY = child.y + child.height / 2;
+    const reach = Math.max(60, Math.abs(endX - startX) * 0.4) * (goesLeft ? -1 : 1);
+    return {
+        d: `M ${startX} ${startY} C ${startX + reach} ${startY} ${endX - reach} ${endY} ${endX} ${endY}`,
+        endX,
+        endY,
+    };
+}
+
+type ConnectorLayerProps = {
+    links: ConnectorLink[];
+    // Geometry and parent ids as one string. The memo compares this, so typing in a chat never re-renders the curves.
+    linkKey: string;
+    hoveredId: string | null;
+    animate: boolean;
+};
+
+// Lives inside the transformed layer, so it pans and zooms with the nodes. Stroke is non-scaling, so width stays in screen pixels.
+const ConnectorLayerComponent = ({ links, hoveredId, animate }: ConnectorLayerProps) => (
+    <svg
+        aria-hidden="true"
+        className="absolute left-0 top-0"
+        width={1}
+        height={1}
+        style={{ overflow: 'visible', pointerEvents: 'none' }}
+    >
+        {links.map((link) => {
+            const { d, endX, endY } = connectorPath(link.parent, link.child);
+            const isRelated = hoveredId !== null && (link.parent.id === hoveredId || link.child.id === hoveredId);
+            const opacity = hoveredId === null ? 0.25 : isRelated ? 1 : 0.1;
+            const transition = animate ? 'stroke-opacity 150ms ease-out, fill-opacity 150ms ease-out, stroke-width 150ms ease-out' : undefined;
+            return (
+                <g key={link.id}>
+                    <path
+                        d={d}
+                        fill="none"
+                        strokeWidth={isRelated ? 2 : 1.5}
+                        vectorEffect="non-scaling-stroke"
+                        style={{ stroke: 'var(--primary)', strokeOpacity: opacity, transition }}
+                    />
+                    <circle cx={endX} cy={endY} r={3} style={{ fill: 'var(--primary)', fillOpacity: opacity, transition }} />
+                </g>
+            );
+        })}
+    </svg>
+);
+
+const ConnectorLayer = React.memo(ConnectorLayerComponent, (prev, next) => (
+    prev.linkKey === next.linkKey &&
+    prev.hoveredId === next.hoveredId &&
+    prev.animate === next.animate
+));
+
 export const InfiniteCanvas = () => {
     const [initialDraft] = useState<CanvasState | null>(() => readStoredCanvasDraft());
 
@@ -188,6 +298,13 @@ export const InfiniteCanvas = () => {
     const [markdownEnabled, setMarkdownEnabled] = useState(true);
     const [isMinimapHovered, setIsMinimapHovered] = useState(false);
     const [isMinimapDragging, setIsMinimapDragging] = useState(false);
+    // Window the pointer is over. Drives the parent/child highlight.
+    const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+    const [isPanAnimating, setIsPanAnimating] = useState(false);
+    const panAnimTimerRef = useRef<number | null>(null);
+    // Memoised windows keep the panToNode they were rendered with, so it reads nodes and the animation flag through refs.
+    const nodesRef = useRef(nodes);
+    const animationsEnabledRef = useRef(animationsEnabled);
     const canvasRef = useRef<HTMLDivElement>(null);
     const minimapRef = useRef<HTMLDivElement>(null);
     const offsetRef = useRef(offset);
@@ -215,6 +332,11 @@ export const InfiniteCanvas = () => {
     }, [offset]);
 
     useEffect(() => {
+        nodesRef.current = nodes;
+        animationsEnabledRef.current = animationsEnabled;
+    }, [nodes, animationsEnabled]);
+
+    useEffect(() => {
         activeToolRef.current = activeTool;
     }, [activeTool]);
 
@@ -232,6 +354,9 @@ export const InfiniteCanvas = () => {
             }
             if (saveTimerRef.current !== null) {
                 clearTimeout(saveTimerRef.current);
+            }
+            if (panAnimTimerRef.current !== null) {
+                window.clearTimeout(panAnimTimerRef.current);
             }
         };
     }, []);
@@ -714,6 +839,37 @@ export const InfiniteCanvas = () => {
         }, currentZoom));
     }, [clampOffsetToWorld]);
 
+    // Centres the node on screen. Zoom is kept; clamping still applies at the world edges.
+    const panToNode = useCallback((id: string) => {
+        const target = nodesRef.current.find((node) => node.id === id);
+        if (!target) return;
+        const viewportWidth = canvasRef.current?.clientWidth ?? window.innerWidth;
+        const viewportHeight = canvasRef.current?.clientHeight ?? window.innerHeight;
+        const currentZoom = zoomRef.current;
+        const centerX = target.x + target.width / 2;
+        const centerY = target.y + target.height / 2;
+        if (animationsEnabledRef.current) {
+            setIsPanAnimating(true);
+            if (panAnimTimerRef.current !== null) window.clearTimeout(panAnimTimerRef.current);
+            panAnimTimerRef.current = window.setTimeout(() => {
+                panAnimTimerRef.current = null;
+                setIsPanAnimating(false);
+            }, 340);
+        }
+        setOffset(clampOffsetToWorld({
+            x: viewportWidth / 2 - centerX * currentZoom,
+            y: viewportHeight / 2 - centerY * currentZoom,
+        }, currentZoom));
+    }, [clampOffsetToWorld]);
+
+    const setNodeHovered = useCallback((id: string, hovered: boolean) => {
+        // Returning prev when nothing changes lets React skip the re-render.
+        setHoveredNodeId((prev) => {
+            if (hovered) return prev === id ? prev : id;
+            return prev === id ? null : prev;
+        });
+    }, []);
+
     const onMinimapPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1151,6 +1307,36 @@ export const InfiniteCanvas = () => {
         { key: 'bubbles', label: 'Bubbles', value: shownWindowToggles.bubbles ? 'On' : 'Off', onToggle: () => editWindowToggles({ bubbles: !shownWindowToggles.bubbles }) },
         { key: 'inputBar', label: 'Input bar', value: TRI_STATE_LABELS[shownWindowToggles.inputBar], onToggle: () => editWindowToggles({ inputBar: cycleTriState(shownWindowToggles.inputBar) }) },
     ];
+    const links = useMemo(() => buildConnectorLinks(nodes, connections), [nodes, connections]);
+    const linkKey = useMemo(() => (
+        nodes.map((node) => `${node.id}|${node.parentId ?? ''}|${node.x}|${node.y}|${node.width}|${node.height}`).join(';')
+        + '#' + connections.map((connection) => `${connection.fromId}>${connection.toId}`).join(';')
+    ), [nodes, connections]);
+    // Ancestor chains per node, computed once per change to nodes or connections. Nodes without a parent are absent.
+    const breadcrumbs = useMemo(() => {
+        const byId = new Map(nodes.map((node) => [node.id, node]));
+        const fallback = fallbackParentIds(connections);
+        const chains = new Map<string, AncestorRef[]>();
+        for (const node of nodes) {
+            const chain = buildAncestorChain(node, byId, fallback);
+            if (chain.length > 0) chains.set(node.id, chain);
+        }
+        return chains;
+    }, [nodes, connections]);
+    // A hover on a node that has since been deleted is ignored. React does not fire pointerleave for unmounted nodes.
+    const activeHoverId = hoveredNodeId !== null && nodes.some((node) => node.id === hoveredNodeId) ? hoveredNodeId : null;
+    // Only set while a node is hovered. Each node gets its own relation, so nodes never receive the hovered id.
+    const relationById = useMemo(() => {
+        if (activeHoverId === null) return null;
+        const relations = new Map<string, NodeRelation>(nodes.map((node): [string, NodeRelation] => [node.id, 'dimmed']));
+        relations.set(activeHoverId, 'self');
+        for (const link of links) {
+            if (link.parent.id === activeHoverId) relations.set(link.child.id, 'related');
+            else if (link.child.id === activeHoverId) relations.set(link.parent.id, 'related');
+        }
+        return relations;
+    }, [activeHoverId, links, nodes]);
+
     const renderedNodes = useMemo(() => (
         nodes.map((node) => {
             if (node.type === 'chat') {
@@ -1158,6 +1344,8 @@ export const InfiniteCanvas = () => {
                     <ChatNode
                         key={node.id}
                         node={node}
+                        relation={relationById?.get(node.id)}
+                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
                         updatePos={(x, y) => updateNodePos(node.id, x, y)}
                         updateMessages={(msgs) => updateNodeMessages(node.id, msgs)}
                         updateTitle={(title) => updateNodeTitle(node.id, title)}
@@ -1173,6 +1361,8 @@ export const InfiniteCanvas = () => {
                         onAddToContext={(text) => addToContext(text, node.id)}
                         onBranchFromMessage={(messageIndex) => branchFromChatMessage(node.id, messageIndex)}
                         onSpawnChats={(specs) => spawnChatsFromNode(node.id, specs)}
+                        ancestors={breadcrumbs.get(node.id)}
+                        onPanToNode={panToNode}
                         onMouseDown={() => bringToFront(node.id)}
                         zoom={zoom}
                     />
@@ -1183,6 +1373,8 @@ export const InfiniteCanvas = () => {
                     <NoteNode
                         key={node.id}
                         node={node}
+                        relation={relationById?.get(node.id)}
+                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
                         updatePos={(x, y) => updateNodePos(node.id, x, y)}
                         updateContent={(content) => updateNodeContent(node.id, content)}
                         onDelete={() => deleteNode(node.id)}
@@ -1191,6 +1383,7 @@ export const InfiniteCanvas = () => {
                         onMouseDown={() => bringToFront(node.id)}
                         onAddToContext={addToContext}
                         zoom={zoom}
+                        animationsEnabled={animationsEnabled}
                         windowVisibility={windowVisibility}
                         onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
                     />
@@ -1201,6 +1394,8 @@ export const InfiniteCanvas = () => {
                     <DrawingNode
                         key={node.id}
                         node={node}
+                        relation={relationById?.get(node.id)}
+                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
                         updatePos={(x, y) => updateNodePos(node.id, x, y)}
                         onDelete={() => deleteNode(node.id)}
                         effectsEnabled={effectsEnabled}
@@ -1208,6 +1403,7 @@ export const InfiniteCanvas = () => {
                         onMouseDown={() => bringToFront(node.id)}
                         onAddToContext={addToContext}
                         zoom={zoom}
+                        animationsEnabled={animationsEnabled}
                         windowVisibility={windowVisibility}
                         onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
                     />
@@ -1222,9 +1418,13 @@ export const InfiniteCanvas = () => {
         branchFromChatMessage,
         spawnChatsFromNode,
         bringToFront,
+        breadcrumbs,
         deleteNode,
         nodes,
         effectsEnabled,
+        panToNode,
+        relationById,
+        setNodeHovered,
         sharpEdges,
         updateNodeContent,
         updateNodeMemoryEntries,
@@ -1983,8 +2183,10 @@ export const InfiniteCanvas = () => {
                         : `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
                     transformOrigin: '0 0',
                     willChange: isZooming ? 'transform' : 'auto',
+                    transition: isPanAnimating ? 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)' : undefined,
                 }}
             >
+                <ConnectorLayer links={links} linkKey={linkKey} hoveredId={activeHoverId} animate={animationsEnabled} />
                 {renderedNodes}
             </div>
             <a

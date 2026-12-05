@@ -2,7 +2,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Node } from '@/types';
+import { Node, NodeRelation } from '@/types';
 import { Textarea } from '@/components/ui/textarea';
 import { GripVertical, X, Plus, Contrast } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,9 @@ import { DEFAULT_GLOBAL_VISIBILITY, chromeClasses, describeVisibilityOverride, r
 
 interface NoteNodeProps {
     node: Node;
+    relation?: NodeRelation;
+    onHoverChange?: (hovered: boolean) => void;
+    animationsEnabled?: boolean;
     updatePos: (x: number, y: number) => void;
     updateContent: (content: string) => void;
     onDelete: () => void;
@@ -24,7 +27,7 @@ interface NoteNodeProps {
     onCycleVisibility: () => void;
 }
 
-const NoteNodeComponent = ({ node, updatePos, updateContent, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
+const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, updatePos, updateContent, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
     const [isDragging, setIsDragging] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
     const [isHovered, setIsHovered] = useState(false);
@@ -92,9 +95,15 @@ const NoteNodeComponent = ({ node, updatePos, updateContent, onDelete, onMouseDo
                 width: node.width,
                 height: node.height,
                 zIndex: isDragging ? 100 : 10,
+                opacity: relation === 'dimmed' ? 0.55 : undefined,
+                transition: animationsEnabled ? 'opacity 150ms ease-out' : undefined,
+                outline: relation === 'related' ? '2px solid var(--node-accent)' : undefined,
+                outlineOffset: relation === 'related' ? 3 : undefined,
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
+            onPointerEnter={() => onHoverChange?.(true)}
+            onPointerLeave={() => onHoverChange?.(false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -179,7 +188,9 @@ export const NoteNode = React.memo(NoteNodeComponent, (prev, next) => (
     prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
     prev.zoom === next.zoom &&
-    prev.windowVisibility === next.windowVisibility
+    prev.windowVisibility === next.windowVisibility &&
+    prev.relation === next.relation &&
+    prev.animationsEnabled === next.animationsEnabled
 ));
 
 NoteNode.displayName = 'NoteNode';

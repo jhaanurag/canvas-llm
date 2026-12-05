@@ -110,6 +110,8 @@ export type ChromeClasses = {
     // Header buttons (add, memory, settings, override, delete).
     headerControls: string;
     title: string;
+    // Ancestor breadcrumb in the header. Follows the title visibility, but stays muted.
+    breadcrumb: string;
     // Assistant and memory bubbles.
     bubble: string;
     // The user's bubble. The primary fill is applied inline when bubbles are on.
@@ -137,6 +139,7 @@ export function chromeClasses(resolved: ResolvedVisibility, active: boolean, eff
         header: titleOn ? 'border-b border-border/60 bg-secondary/40' : 'border-b border-transparent',
         headerControls: titleOn ? '' : 'invisible',
         title: v.title === 'on' ? 'text-foreground' : v.title === 'faded' ? 'text-muted-foreground' : 'invisible',
+        breadcrumb: v.title === 'on' ? 'text-muted-foreground' : v.title === 'faded' ? 'text-muted-foreground opacity-60' : 'invisible',
         bubble: v.bubbles ? 'border-border/60 bg-card' : 'border-transparent bg-transparent',
         bubbleUser: v.bubbles ? '' : 'border-transparent bg-transparent text-[color:var(--node-accent)]',
         bubbleShadow: effects && v.bubbles ? BUBBLE_SHADOW : '',

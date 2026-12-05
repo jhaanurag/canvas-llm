@@ -41,6 +41,9 @@ export type Node = {
     createdAt?: number;
 };
 
+// How a window relates to the hovered window: the hovered one, its parent/children, or everything else.
+export type NodeRelation = 'self' | 'related' | 'dimmed';
+
 export type Connection = {
     id: string;
     fromId: string;
