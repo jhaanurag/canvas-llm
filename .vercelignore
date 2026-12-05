@@ -1,0 +1,8 @@
+.env*
+!.env.example
+.venv
+node_modules
+.next
+convex/_generated
+*.tsbuildinfo
+__pycache__

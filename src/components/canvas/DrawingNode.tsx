@@ -3,9 +3,10 @@
 
 import React, { useRef, useState, useEffect } from 'react';
 import { Node } from '@/types';
-import { GripVertical, X, Eraser, Pencil, CheckSquare } from 'lucide-react';
+import { GripVertical, X, Eraser, Pencil, CheckSquare, Contrast } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { clsx } from 'clsx';
+import { DEFAULT_GLOBAL_VISIBILITY, chromeClasses, describeVisibilityOverride, resolveVisibility, type GlobalVisibility } from '@/lib/visibility';
 
 interface DrawingNodeProps {
     node: Node;
@@ -14,38 +15,31 @@ interface DrawingNodeProps {
     onMouseDown: () => void;
     isBeautifulUI?: boolean;
     sharpEdges?: boolean;
-    accentColor?: string;
+    zoom?: number;
     onAddToContext?: (text: string, sourceNodeId: string, image?: string) => void;
+    windowVisibility?: GlobalVisibility;
+    onCycleVisibility: () => void;
 }
 
-const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeautifulUI = false, sharpEdges = false, accentColor = '#0f766e', onAddToContext }: DrawingNodeProps) => {
+// Theme colour for canvas drawing. Canvas can't read var(), so the computed custom property is used.
+const readThemeVar = (el: HTMLElement, name: string) => getComputedStyle(el).getPropertyValue(name).trim();
+
+const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeautifulUI = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
     const [isHovered, setIsHovered] = useState(false);
+    const [hasFocusWithin, setHasFocusWithin] = useState(false);
     const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
-    const [hasStrokes, setHasStrokes] = useState(false);
     const [contextFeedback, setContextFeedback] = useState(false);
+    const showChrome = isHovered || hasFocusWithin || isDragging || isDrawing;
+    // The ink is content, so it is never hidden. Only the surface and header follow the visibility setting.
+    const chrome = chromeClasses(resolveVisibility(windowVisibility, node.visibility), showChrome, isBeautifulUI);
 
-    const cssVars = {
-        '--node-accent': accentColor,
-        '--node-accent-15': `${accentColor}26`,
-        '--node-accent-70': `${accentColor}b3`,
-    } as React.CSSProperties;
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const controlRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-sm)]';
-
-    const detectCanvasInk = (canvas: HTMLCanvasElement) => {
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return false;
-        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        for (let i = 3; i < data.length; i += 16) {
-            if (data[i] > 0) return true;
-        }
-        return false;
-    };
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -63,6 +57,18 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
         return () => window.clearTimeout(timer);
     }, [contextFeedback]);
 
+    // Maps a pointer position to canvas pixel coordinates. getBoundingClientRect() already includes the
+    // ancestor zoom scale, so canvas.width / rect.width converts screen pixels to bitmap pixels at any zoom.
+    const toCanvasPoint = (canvas: HTMLCanvasElement, clientX: number, clientY: number) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+        const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+        return {
+            x: (clientX - rect.left) * scaleX,
+            y: (clientY - rect.top) * scaleY,
+        };
+    };
+
     const startDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
         onMouseDown();
         e.stopPropagation();
@@ -73,9 +79,12 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        const rect = canvas.getBoundingClientRect();
+        const point = toCanvasPoint(canvas, e.clientX, e.clientY);
+        // Ink follows the theme's foreground so it stays legible on the card surface in dark mode.
+        const ink = readThemeVar(canvas, '--foreground');
+        if (ink) ctx.strokeStyle = ink;
         ctx.beginPath();
-        ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+        ctx.moveTo(point.x, point.y);
     };
 
     const draw = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -85,13 +94,12 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        const rect = canvas.getBoundingClientRect();
-        
+        const point = toCanvasPoint(canvas, e.clientX, e.clientY);
+
         ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
-        ctx.strokeStyle = '#000';
         ctx.lineWidth = tool === 'pen' ? 2 : 20;
-        
-        ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
+
+        ctx.lineTo(point.x, point.y);
         ctx.stroke();
     };
 
@@ -101,10 +109,6 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
             if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                 e.currentTarget.releasePointerCapture(e.pointerId);
             }
-        }
-        const canvas = canvasRef.current;
-        if (canvas) {
-            setHasStrokes(detectCanvasInk(canvas));
         }
         setIsDrawing(false);
     };
@@ -118,13 +122,14 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
         setIsDragging(true);
-        setDragStart({ x: e.clientX - node.x, y: e.clientY - node.y });
+        // Pointer positions are divided by zoom so drag deltas are in world units (the viewport offset cancels out).
+        setDragStart({ x: e.clientX / zoom - node.x, y: e.clientY / zoom - node.y });
     };
 
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                updatePos(e.clientX - dragStart.x, e.clientY - dragStart.y);
+                updatePos(e.clientX / zoom - dragStart.x, e.clientY / zoom - dragStart.y);
             }
         };
         const handlePointerUp = () => setIsDragging(false);
@@ -139,7 +144,7 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, updatePos]);
+    }, [isDragging, dragStart, updatePos, zoom]);
 
     return (
         <div
@@ -155,36 +160,36 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
                 width: node.width,
                 height: node.height,
                 zIndex: isDragging ? 100 : 10,
-                ...cssVars,
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
+            onFocus={() => setHasFocusWithin(true)}
+            onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
+            }}
         >
             <div className={clsx(
                 "flex h-full flex-col overflow-hidden border",
                 shellRadiusClass,
-                (isHovered || isDragging)
-                    ? isBeautifulUI
-                        ? "border-border bg-card shadow-lg"
-                        : "border-border bg-card"
-                    : "border-transparent bg-transparent"
+                chrome.shell
             )}>
                 <div
                     className={clsx(
-                        "drag-handle flex h-9 shrink-0 cursor-grab items-center justify-between border-b border-border/60 bg-secondary/40 px-3 active:cursor-grabbing",
-                        (isHovered || isDragging) ? "opacity-100" : "opacity-0"
+                        "drag-handle flex h-9 shrink-0 cursor-grab items-center justify-between px-3 active:cursor-grabbing",
+                        chrome.header
                     )}
                     onPointerDown={handleDragStart}
                     style={{ touchAction: 'none' }}
                 >
                     <div className="flex items-center gap-1">
-                        <GripVertical size={14} className="text-muted-foreground" />
-                        <div className="ml-1 flex gap-1 overflow-hidden">
+                        <GripVertical size={14} className={clsx("text-muted-foreground", chrome.headerControls)} />
+                        <span className={clsx("ml-1 text-[10px] font-semibold uppercase tracking-[0.12em]", chrome.title)}>Drawing</span>
+                        <div className={clsx("ml-1 flex gap-1 overflow-hidden", chrome.headerControls)}>
                             <Button data-no-drag size="icon" variant="ghost" className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)} onClick={() => setTool('pen')}>
-                                <Pencil size={12} style={tool === 'pen' ? { color: accentColor } : undefined} />
+                                <Pencil size={12} style={tool === 'pen' ? { color: 'var(--node-accent)' } : undefined} />
                             </Button>
                             <Button data-no-drag size="icon" variant="ghost" className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)} onClick={() => setTool('eraser')}>
-                                <Eraser size={12} style={tool === 'eraser' ? { color: accentColor } : undefined} />
+                                <Eraser size={12} style={tool === 'eraser' ? { color: 'var(--node-accent)' } : undefined} />
                             </Button>
                             {onAddToContext && (
                                 <Button data-no-drag size="icon" variant="ghost" className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)} title="Add to Context" onClick={() => {
@@ -197,7 +202,8 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
                                          tempCanvas.height = canvas.height * scaleFactor;
                                          const ctx = tempCanvas.getContext('2d');
                                          if (ctx) {
-                                             ctx.fillStyle = '#FFFFFF';
+                                             // Export on the card colour so the light ink from dark mode stays visible.
+                                             ctx.fillStyle = readThemeVar(canvas, '--card') || '#FFFFFF';
                                              ctx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
                                              ctx.drawImage(canvas, 0, 0, tempCanvas.width, tempCanvas.height);
                                             
@@ -213,7 +219,19 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
                             )}
                         </div>
                     </div>
-                    <X data-no-drag size={14} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
+                    <div className={clsx("flex items-center gap-1", chrome.headerControls)}>
+                        <Button
+                            data-no-drag
+                            size="icon"
+                            variant="ghost"
+                            className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)}
+                            onClick={() => onCycleVisibility()}
+                            title={describeVisibilityOverride(node.visibility, windowVisibility)}
+                        >
+                            <Contrast size={14} style={node.visibility ? { color: 'var(--node-accent)' } : undefined} />
+                        </Button>
+                        <X data-no-drag size={14} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
+                    </div>
                 </div>
                 <canvas
                     ref={canvasRef}
@@ -225,11 +243,7 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
                     onPointerCancel={stopDrawing}
                     className={clsx(
                         "block cursor-crosshair",
-                        (isHovered || isDragging)
-                            ? "bg-white/95"
-                            : hasStrokes
-                                ? "bg-transparent"
-                                : "bg-white/40"
+                        chrome.backgroundOn ? "bg-card" : "bg-transparent"
                     )}
                     style={{
                         touchAction: 'none',
@@ -242,12 +256,12 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
                 className={clsx(
                     "absolute left-4 z-0 border border-border/60 px-2.5 py-1 shadow-sm pointer-events-none",
                     contextFeedback ? "opacity-100 top-[calc(100%-4px)]" : "opacity-0 top-[calc(100%-16px)]",
-                    (isHovered || isDragging) ? "bg-card" : "bg-transparent",
+                    chrome.backgroundOn ? "bg-card" : "bg-transparent",
                     sharpEdges ? "rounded-none" : "rounded-b-[var(--canvas-radius-sm)]"
                 )}
             >
                 <div className="flex items-center gap-1.5 opacity-80">
-                    <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: accentColor }} />
+                    <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--node-accent)' }} />
                     <span className="text-[10px] font-medium tracking-wide text-foreground">Image added</span>
                 </div>
             </div>
@@ -258,5 +272,7 @@ const DrawingNodeComponent = ({ node, updatePos, onDelete, onMouseDown, isBeauti
 export const DrawingNode = React.memo(DrawingNodeComponent, (prev, next) => (
     prev.node === next.node &&
     prev.isBeautifulUI === next.isBeautifulUI &&
-    prev.sharpEdges === next.sharpEdges
+    prev.sharpEdges === next.sharpEdges &&
+    prev.zoom === next.zoom &&
+    prev.windowVisibility === next.windowVisibility
 ));

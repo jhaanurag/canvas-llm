@@ -31,6 +31,7 @@ const nodeValidator = v.object({
   systemPrompt: v.optional(v.string()),
   autoSend: v.optional(v.boolean()),
   hasInitialContext: v.optional(v.boolean()),
+  visibility: v.optional(v.union(v.literal("solid"), v.literal("focus"), v.literal("ghost"))),
 });
 
 const connectionValidator = v.object({
@@ -75,6 +76,7 @@ type CanvasNode = {
   systemPrompt?: string;
   autoSend?: boolean;
   hasInitialContext?: boolean;
+  visibility?: "solid" | "focus" | "ghost";
 };
 type CanvasConnection = {
   id: string;

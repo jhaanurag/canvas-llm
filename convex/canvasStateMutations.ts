@@ -33,6 +33,7 @@ const nodeValidator = v.object({
   systemPrompt: v.optional(v.string()),
   autoSend: v.optional(v.boolean()),
   hasInitialContext: v.optional(v.boolean()),
+  visibility: v.optional(v.union(v.literal("solid"), v.literal("focus"), v.literal("ghost"))),
 });
 
 const connectionValidator = v.object({

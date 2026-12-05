@@ -6,10 +6,26 @@ import { Node, Connection, Message, CanvasState, ContextItem, MemoryEntry } from
 import { ChatNode } from './ChatNode';
 import { NoteNode } from './NoteNode';
 import { DrawingNode } from './DrawingNode';
+import { ColorSettingInput, type ThemeSeedKey } from './ColorSettingInput';
 import { SelectionMenu } from '@/components/ui/SelectionMenu';
+import { DARK_DEFAULTS, LIGHT_DEFAULTS, generateTheme, resolveSeeds, type ThemeSeeds } from '@/lib/theme';
+import {
+    DEFAULT_GLOBAL_VISIBILITY,
+    PRESET_LABELS,
+    PRESETS,
+    TRI_STATE_LABELS,
+    WINDOW_PRESETS,
+    WINDOW_VISIBILITY_STORAGE_KEY,
+    cycleTriState,
+    nextVisibilityOverride,
+    parseGlobalVisibility,
+    type GlobalVisibility,
+    type VisibilityToggles,
+    type WindowPreset,
+} from '@/lib/visibility';
 import { v4 as uuidv4 } from 'uuid';
 import { clsx } from 'clsx';
-import { Hand, Image as ImageIcon, Keyboard, MapIcon, MessageSquare, Moon, MousePointer2, Pencil, Settings2, StickyNote, Sun } from 'lucide-react';
+import { Hand, Image as ImageIcon, Keyboard, MapIcon, MessageSquare, Moon, MousePointer2, Pencil, Settings2, StickyNote, Sun, ZoomIn, ZoomOut } from 'lucide-react';
 
 const WORLD_MIN_X = -5000;
 const WORLD_MAX_X = 5000;
@@ -18,6 +34,29 @@ const WORLD_MAX_Y = 5000;
 const WORLD_WIDTH = WORLD_MAX_X - WORLD_MIN_X;
 const WORLD_HEIGHT = WORLD_MAX_Y - WORLD_MIN_Y;
 const UNSAVED_DRAFT_KEY = 'canvas-unsaved-state';
+const ZOOM_MIN = 0.2;
+const ZOOM_MAX = 2.5;
+const ZOOM_BUTTON_STEP = 1.15;
+
+function clampZoom(value: number) {
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+}
+
+// Last theme written to <html>. Only vars whose value changed are set, and an unchanged seed set costs nothing.
+let appliedThemeKey = '';
+let appliedThemeVars: Record<string, string> = {};
+
+function applyThemeToRoot(seeds: ThemeSeeds) {
+    const key = `${seeds.accent}|${seeds.text}|${seeds.background}|${seeds.dark}`;
+    if (key === appliedThemeKey) return;
+    appliedThemeKey = key;
+    const vars = generateTheme(seeds);
+    const style = document.documentElement.style;
+    for (const name of Object.keys(vars)) {
+        if (vars[name] !== appliedThemeVars[name]) style.setProperty(name, vars[name]);
+    }
+    appliedThemeVars = vars;
+}
 
 /**
  * Centers the viewport on the last-touched node (nodes are kept in
@@ -101,31 +140,53 @@ export const InfiniteCanvas = () => {
     const [nodes, setNodes] = useState<Node[]>(() => initialDraft?.nodes ?? []);
     const [connections, setConnections] = useState<Connection[]>(() => initialDraft?.connections ?? []);
     const [offset, setOffset] = useState(() => computeInitialOffset(initialDraft?.nodes ?? []));
+    const [zoom, setZoom] = useState(1);
+    // will-change: transform only while actively zooming. A promoted layer is
+    // rasterised once and then bitmap-scaled, which blurs text; dropping the
+    // hint after the gesture settles makes the browser re-raster crisply.
+    const [isZooming, setIsZooming] = useState(false);
+    const zoomSettleTimerRef = useRef<number | null>(null);
     const [isPanning, setIsPanning] = useState(false);
     const [activeTool, setActiveTool] = useState('select');
     const [contextBuffer, setContextBuffer] = useState<ContextItem[]>(() => initialDraft?.contextBuffer ?? []);
     const [globalSelection, setGlobalSelection] = useState<{ text: string; x: number; y: number; nodeId: string } | null>(null);
     const [showCanvasSettings, setShowCanvasSettings] = useState(false);
+    // "Effects" (formerly Beautiful/Fast): shadows, grid and blur. Storage key and values are unchanged.
     const [isBeautifulUI, setIsBeautifulUI] = useState(true);
+    const [windowVisibility, setWindowVisibility] = useState<GlobalVisibility>(DEFAULT_GLOBAL_VISIBILITY);
     const [snapToGrid, setSnapToGrid] = useState(true);
     const [gridResolution, setGridResolution] = useState(20);
     const [sharpEdges, setSharpEdges] = useState(false);
     const [cornerRadius, setCornerRadius] = useState(18);
-    const [accentColor, setAccentColor] = useState('#0f766e');
-    const [surfaceColor, setSurfaceColor] = useState('#fff8ed');
-    const [textColor, setTextColor] = useState('#1b2b33');
+    const [accentColor, setAccentColor] = useState<string>(LIGHT_DEFAULTS.accent);
+    const [surfaceColor, setSurfaceColor] = useState<string>(LIGHT_DEFAULTS.background);
+    const [textColor, setTextColor] = useState<string>(LIGHT_DEFAULTS.text);
     const [isDarkMode, setIsDarkMode] = useState(false);
+    // Seeds after mode fixes (defaults swap, lightness inversion). Used for picker values.
+    const resolvedSeeds = useMemo(() => resolveSeeds({
+        accent: accentColor,
+        text: textColor,
+        background: surfaceColor,
+        dark: isDarkMode,
+    }), [accentColor, textColor, surfaceColor, isDarkMode]);
+    // The seeds currently painted. During a colour drag this runs ahead of the committed state above.
+    const themeDraftRef = useRef<ThemeSeeds>({ accent: LIGHT_DEFAULTS.accent, text: LIGHT_DEFAULTS.text, background: LIGHT_DEFAULTS.background, dark: false });
+    const themeFrameRef = useRef<number | null>(null);
     const [preferencesLoaded, setPreferencesLoaded] = useState(false);
     const [isSpacePanning, setIsSpacePanning] = useState(false);
     const [dockPosition, setDockPosition] = useState<'top' | 'bottom'>('top');
     const [showMinimap, setShowMinimap] = useState(true);
     const [showButtonLabels, setShowButtonLabels] = useState(true);
     const [animationsEnabled, setAnimationsEnabled] = useState(true);
+    const [markdownEnabled, setMarkdownEnabled] = useState(true);
     const [isMinimapHovered, setIsMinimapHovered] = useState(false);
     const [isMinimapDragging, setIsMinimapDragging] = useState(false);
     const canvasRef = useRef<HTMLDivElement>(null);
     const minimapRef = useRef<HTMLDivElement>(null);
     const offsetRef = useRef(offset);
+    // Written synchronously in applyZoomAt so rapid wheel/pinch events never read a stale zoom.
+    const zoomRef = useRef(1);
+    const gestureActiveRef = useRef(false);
     const activeToolRef = useRef(activeTool);
     const pendingPanDeltaRef = useRef({ x: 0, y: 0 });
     const panFrameRef = useRef<number | null>(null);
@@ -159,6 +220,9 @@ export const InfiniteCanvas = () => {
             if (panFrameRef.current !== null) {
                 cancelAnimationFrame(panFrameRef.current);
             }
+            if (themeFrameRef.current !== null) {
+                cancelAnimationFrame(themeFrameRef.current);
+            }
             if (saveTimerRef.current !== null) {
                 clearTimeout(saveTimerRef.current);
             }
@@ -184,11 +248,11 @@ export const InfiniteCanvas = () => {
         const storedAccentColor = window.localStorage.getItem('canvas-accent-color');
         const nextAccentColor = storedAccentColor && /^#[0-9A-Fa-f]{6}$/.test(storedAccentColor)
             ? storedAccentColor
-            : '#0f766e';
+            : LIGHT_DEFAULTS.accent;
         const storedSurfaceColor = window.localStorage.getItem('canvas-surface-color');
         const nextSurfaceColor = storedSurfaceColor && /^#[0-9A-Fa-f]{6}$/.test(storedSurfaceColor)
             ? storedSurfaceColor
-            : '#fff8ed';
+            : LIGHT_DEFAULTS.background;
         const storedTextColor = window.localStorage.getItem('canvas-text-color');
         const storedTheme = window.localStorage.getItem('canvas-theme');
         const nextIsDarkMode = storedTheme
@@ -196,7 +260,7 @@ export const InfiniteCanvas = () => {
             : (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         const nextTextColor = storedTextColor && /^#[0-9A-Fa-f]{6}$/.test(storedTextColor)
             ? storedTextColor
-            : (nextIsDarkMode ? '#ebf3f4' : '#1b2b33');
+            : (nextIsDarkMode ? DARK_DEFAULTS.text : LIGHT_DEFAULTS.text);
         const storedDockPosition = window.localStorage.getItem('canvas-dock-position');
         const nextDockPosition: 'top' | 'bottom' = storedDockPosition === 'bottom' ? 'bottom' : 'top';
         const storedShowMinimap = window.localStorage.getItem('canvas-show-minimap');
@@ -205,9 +269,13 @@ export const InfiniteCanvas = () => {
         const nextShowButtonLabels = storedShowButtonLabels === 'off' ? false : true;
         const storedAnimationsEnabled = window.localStorage.getItem('canvas-animations-enabled');
         const nextAnimationsEnabled = storedAnimationsEnabled === 'off' ? false : true;
+        const storedMarkdownEnabled = window.localStorage.getItem('canvas-markdown');
+        const nextMarkdownEnabled = storedMarkdownEnabled === 'off' ? false : true;
+        const nextWindowVisibility = parseGlobalVisibility(window.localStorage.getItem(WINDOW_VISIBILITY_STORAGE_KEY));
 
         const raf = requestAnimationFrame(() => {
             setIsBeautifulUI(nextIsBeautifulUI);
+            setWindowVisibility(nextWindowVisibility);
             setSnapToGrid(nextSnapToGrid);
             setGridResolution(nextGridResolution);
             setSharpEdges(nextSharpEdges);
@@ -225,27 +293,34 @@ export const InfiniteCanvas = () => {
             setShowMinimap(nextShowMinimap);
             setShowButtonLabels(nextShowButtonLabels);
             setAnimationsEnabled(nextAnimationsEnabled);
+            setMarkdownEnabled(nextMarkdownEnabled);
             setPreferencesLoaded(true);
         });
         return () => cancelAnimationFrame(raf);
     }, []);
 
+    // Debounced so a burst of changes writes once. Colour only reaches here at commit points, not on every drag tick.
     useEffect(() => {
         if (!preferencesLoaded) return;
-        window.localStorage.setItem('canvas-ui-mode', isBeautifulUI ? 'beautiful' : 'fast');
-        window.localStorage.setItem('canvas-snap-to-grid', snapToGrid ? 'on' : 'off');
-        window.localStorage.setItem('canvas-grid-resolution', String(gridResolution));
-        window.localStorage.setItem('canvas-edge-mode', sharpEdges ? 'sharp' : 'rounded');
-        window.localStorage.setItem('canvas-corner-radius', String(cornerRadius));
-        window.localStorage.setItem('canvas-accent-color', accentColor);
-        window.localStorage.setItem('canvas-surface-color', surfaceColor);
-        window.localStorage.setItem('canvas-text-color', textColor);
-        window.localStorage.setItem('canvas-theme', isDarkMode ? 'dark' : 'light');
-        window.localStorage.setItem('canvas-dock-position', dockPosition);
-        window.localStorage.setItem('canvas-show-minimap', showMinimap ? 'on' : 'off');
-        window.localStorage.setItem('canvas-show-button-labels', showButtonLabels ? 'on' : 'off');
-        window.localStorage.setItem('canvas-animations-enabled', animationsEnabled ? 'on' : 'off');
-    }, [preferencesLoaded, isBeautifulUI, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, showButtonLabels, animationsEnabled, isDarkMode]);
+        const timer = window.setTimeout(() => {
+            window.localStorage.setItem('canvas-ui-mode', isBeautifulUI ? 'beautiful' : 'fast');
+            window.localStorage.setItem('canvas-snap-to-grid', snapToGrid ? 'on' : 'off');
+            window.localStorage.setItem('canvas-grid-resolution', String(gridResolution));
+            window.localStorage.setItem('canvas-edge-mode', sharpEdges ? 'sharp' : 'rounded');
+            window.localStorage.setItem('canvas-corner-radius', String(cornerRadius));
+            window.localStorage.setItem('canvas-accent-color', accentColor);
+            window.localStorage.setItem('canvas-surface-color', surfaceColor);
+            window.localStorage.setItem('canvas-text-color', textColor);
+            window.localStorage.setItem('canvas-theme', isDarkMode ? 'dark' : 'light');
+            window.localStorage.setItem('canvas-dock-position', dockPosition);
+            window.localStorage.setItem('canvas-show-minimap', showMinimap ? 'on' : 'off');
+            window.localStorage.setItem('canvas-show-button-labels', showButtonLabels ? 'on' : 'off');
+            window.localStorage.setItem('canvas-animations-enabled', animationsEnabled ? 'on' : 'off');
+            window.localStorage.setItem('canvas-markdown', markdownEnabled ? 'on' : 'off');
+            window.localStorage.setItem(WINDOW_VISIBILITY_STORAGE_KEY, JSON.stringify(windowVisibility));
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [preferencesLoaded, isBeautifulUI, windowVisibility, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, showButtonLabels, animationsEnabled, markdownEnabled, isDarkMode]);
 
     useEffect(() => {
         if (!preferencesLoaded) return;
@@ -256,21 +331,34 @@ export const InfiniteCanvas = () => {
         }
     }, [isDarkMode, preferencesLoaded]);
 
-    const toggleDarkMode = useCallback(() => {
-        setIsDarkMode((prev) => {
-            const next = !prev;
-            if (next) {
-                if (surfaceColor === '#fff8ed' || surfaceColor === '#fffdfa') setSurfaceColor('#101f2a');
-                if (textColor === '#1b2b33') setTextColor('#ebf3f4');
-                if (accentColor === '#0f766e') setAccentColor('#25c5b7');
-            } else {
-                if (surfaceColor === '#101f2a' || surfaceColor === '#143040') setSurfaceColor('#fff8ed');
-                if (textColor === '#ebf3f4') setTextColor('#1b2b33');
-                if (accentColor === '#25c5b7') setAccentColor('#0f766e');
-            }
-            return next;
+    // Every theme colour is derived from the committed seeds. Writing them onto <html> means portals and popovers get them too.
+    useEffect(() => {
+        themeDraftRef.current = { accent: accentColor, text: textColor, background: surfaceColor, dark: isDarkMode };
+        applyThemeToRoot(themeDraftRef.current);
+    }, [accentColor, textColor, surfaceColor, isDarkMode]);
+
+    // Drag ticks only update the DOM. One frame per burst of ticks, no React state.
+    const previewThemeSeed = useCallback((seed: ThemeSeedKey, hex: string) => {
+        themeDraftRef.current = { ...themeDraftRef.current, [seed]: hex };
+        if (themeFrameRef.current !== null) return;
+        themeFrameRef.current = requestAnimationFrame(() => {
+            themeFrameRef.current = null;
+            applyThemeToRoot(themeDraftRef.current);
         });
-    }, [surfaceColor, textColor, accentColor]);
+    }, []);
+
+    // Drag end (or pause fallback): store the seed in React state, which also drives persistence.
+    const commitThemeSeed = useCallback((seed: ThemeSeedKey, hex: string) => {
+        themeDraftRef.current = { ...themeDraftRef.current, [seed]: hex };
+        applyThemeToRoot(themeDraftRef.current);
+        if (seed === 'accent') setAccentColor(hex);
+        else if (seed === 'text') setTextColor(hex);
+        else setSurfaceColor(hex);
+    }, []);
+
+    const toggleDarkMode = useCallback(() => {
+        setIsDarkMode((prev) => !prev);
+    }, []);
     const markLocalEdit = useCallback(() => {}, []);
 
     const persistedCanvasState = useMemo(() => sanitizeStateForStorage({
@@ -406,19 +494,22 @@ export const InfiniteCanvas = () => {
         };
     }, []);
 
+    // screen = world * zoom + offset (the layer uses transform: translate(offset) scale(zoom), origin 0 0)
     const screenToWorld = useCallback((screenX: number, screenY: number) => {
         const currentOffset = offsetRef.current;
+        const currentZoom = zoomRef.current;
         return {
-            x: screenX - currentOffset.x,
-            y: screenY - currentOffset.y,
+            x: (screenX - currentOffset.x) / currentZoom,
+            y: (screenY - currentOffset.y) / currentZoom,
         };
     }, []);
 
     const worldToScreen = useCallback((worldX: number, worldY: number) => {
         const currentOffset = offsetRef.current;
+        const currentZoom = zoomRef.current;
         return {
-            x: worldX + currentOffset.x,
-            y: worldY + currentOffset.y,
+            x: worldX * currentZoom + currentOffset.x,
+            y: worldY * currentZoom + currentOffset.y,
         };
     }, []);
 
@@ -450,14 +541,15 @@ export const InfiniteCanvas = () => {
         return Math.min(max, Math.max(min, value));
     }, []);
 
-    const clampOffsetToWorld = useCallback((nextOffset: { x: number; y: number }) => {
+    const clampOffsetToWorld = useCallback((nextOffset: { x: number; y: number }, currentZoom: number) => {
         const viewportWidth = canvasRef.current?.clientWidth ?? window.innerWidth;
         const viewportHeight = canvasRef.current?.clientHeight ?? window.innerHeight;
 
-        const minOffsetX = viewportWidth - WORLD_MAX_X;
-        const maxOffsetX = -WORLD_MIN_X;
-        const minOffsetY = viewportHeight - WORLD_MAX_Y;
-        const maxOffsetY = -WORLD_MIN_Y;
+        // Screen edges of the world at this zoom: world * zoom + offset must cover the viewport.
+        const minOffsetX = viewportWidth - WORLD_MAX_X * currentZoom;
+        const maxOffsetX = -WORLD_MIN_X * currentZoom;
+        const minOffsetY = viewportHeight - WORLD_MAX_Y * currentZoom;
+        const maxOffsetY = -WORLD_MIN_Y * currentZoom;
 
         const x = minOffsetX > maxOffsetX
             ? (minOffsetX + maxOffsetX) / 2
@@ -487,7 +579,7 @@ export const InfiniteCanvas = () => {
             setOffset((prev) => clampOffsetToWorld({
                 x: prev.x + x,
                 y: prev.y + y,
-            }));
+            }, zoomRef.current));
             pendingPanDeltaRef.current = { x: 0, y: 0 };
         }
     }, [clampOffsetToWorld]);
@@ -554,15 +646,45 @@ export const InfiniteCanvas = () => {
         flushPendingPan();
     }, [flushPendingPan]);
 
-    const onWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-        const target = e.target as HTMLElement;
-        if (shouldIgnorePanTarget(target)) return;
-        e.preventDefault();
+    // Sets the zoom (clamped) and keeps the world point under screen point (anchorX, anchorY) fixed.
+    // Zoom and offset are updated in the same order, so the anchor math stays consistent
+    // even when several wheel events land before React re-renders.
+    const applyZoomAt = useCallback((requestedZoom: number, anchorX: number, anchorY: number) => {
+        const prevZoom = zoomRef.current;
+        const nextZoom = clampZoom(requestedZoom);
+        if (nextZoom === prevZoom) return;
+        const ratio = nextZoom / prevZoom;
+        zoomRef.current = nextZoom;
+        setZoom(nextZoom);
+        setIsZooming(true);
+        if (zoomSettleTimerRef.current !== null) window.clearTimeout(zoomSettleTimerRef.current);
+        zoomSettleTimerRef.current = window.setTimeout(() => {
+            zoomSettleTimerRef.current = null;
+            setIsZooming(false);
+        }, 150);
         setOffset((prev) => clampOffsetToWorld({
-            x: prev.x - e.deltaX,
-            y: prev.y - e.deltaY,
-        }));
-    }, [shouldIgnorePanTarget, clampOffsetToWorld]);
+            x: anchorX - (anchorX - prev.x) * ratio,
+            y: anchorY - (anchorY - prev.y) * ratio,
+        }, nextZoom));
+    }, [clampOffsetToWorld]);
+
+    const getCanvasAnchor = useCallback((clientX: number, clientY: number) => {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        return {
+            x: clientX - (rect?.left ?? 0),
+            y: clientY - (rect?.top ?? 0),
+        };
+    }, []);
+
+    const zoomAroundViewportCenter = useCallback((requestedZoom: number) => {
+        const width = canvasRef.current?.clientWidth ?? window.innerWidth;
+        const height = canvasRef.current?.clientHeight ?? window.innerHeight;
+        applyZoomAt(requestedZoom, width / 2, height / 2);
+    }, [applyZoomAt]);
+
+    const zoomIn = useCallback(() => zoomAroundViewportCenter(zoomRef.current * ZOOM_BUTTON_STEP), [zoomAroundViewportCenter]);
+    const zoomOut = useCallback(() => zoomAroundViewportCenter(zoomRef.current / ZOOM_BUTTON_STEP), [zoomAroundViewportCenter]);
+    const resetZoom = useCallback(() => zoomAroundViewportCenter(1), [zoomAroundViewportCenter]);
 
     const updateOffsetFromMinimapPointer = useCallback((clientX: number, clientY: number) => {
         const minimapEl = minimapRef.current;
@@ -575,10 +697,12 @@ export const InfiniteCanvas = () => {
         const worldX = WORLD_MIN_X + (x / rect.width) * WORLD_WIDTH;
         const worldY = WORLD_MIN_Y + (y / rect.height) * WORLD_HEIGHT;
 
+        // Same top-left semantics as before, now scaled: screen 0 maps to the world point.
+        const currentZoom = zoomRef.current;
         setOffset(clampOffsetToWorld({
-            x: -worldX,
-            y: -worldY,
-        }));
+            x: -worldX * currentZoom,
+            y: -worldY * currentZoom,
+        }, currentZoom));
     }, [clampOffsetToWorld]);
 
     const onMinimapPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -611,12 +735,71 @@ export const InfiniteCanvas = () => {
 
     useEffect(() => {
         const syncOffsetWithinBounds = () => {
-            setOffset((prev) => clampOffsetToWorld(prev));
+            setOffset((prev) => clampOffsetToWorld(prev, zoomRef.current));
         };
         syncOffsetWithinBounds();
         window.addEventListener('resize', syncOffsetWithinBounds);
         return () => window.removeEventListener('resize', syncOffsetWithinBounds);
     }, [clampOffsetToWorld]);
+
+    // Native, non-passive listeners. React's onWheel is passive, so preventDefault() there
+    // cannot stop Ctrl+wheel / trackpad pinch from zooming the browser page.
+    useEffect(() => {
+        const el = canvasRef.current;
+        if (!el) return;
+
+        const handleWheel = (e: WheelEvent) => {
+            if (e.ctrlKey) {
+                // Ctrl+wheel and trackpad pinch both arrive as wheel events with ctrlKey set.
+                e.preventDefault();
+                if (gestureActiveRef.current) return;
+                // Normalise line/page deltas (Firefox) to pixel-sized deltas before the exponential.
+                const deltaY = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
+                // Clamp so one mouse-wheel notch (~100) zooms about 14%, not 63%. Small trackpad deltas stay smooth.
+                const clampedDelta = Math.max(-50, Math.min(50, deltaY));
+                const anchor = getCanvasAnchor(e.clientX, e.clientY);
+                applyZoomAt(zoomRef.current * Math.exp(-clampedDelta * 0.003), anchor.x, anchor.y);
+                return;
+            }
+
+            const target = e.target as HTMLElement;
+            if (shouldIgnorePanTarget(target)) return;
+            e.preventDefault();
+            setOffset((prev) => clampOffsetToWorld({
+                x: prev.x - e.deltaX,
+                y: prev.y - e.deltaY,
+            }, zoomRef.current));
+        };
+
+        // Safari (macOS) reports trackpad pinch as gesture events with a cumulative scale.
+        let gestureStartZoom = 1;
+        const handleGestureStart = (e: Event) => {
+            e.preventDefault();
+            gestureActiveRef.current = true;
+            gestureStartZoom = zoomRef.current;
+        };
+        const handleGestureChange = (e: Event) => {
+            e.preventDefault();
+            const gesture = e as Event & { scale: number; clientX: number; clientY: number };
+            const anchor = getCanvasAnchor(gesture.clientX, gesture.clientY);
+            applyZoomAt(gestureStartZoom * gesture.scale, anchor.x, anchor.y);
+        };
+        const handleGestureEnd = (e: Event) => {
+            e.preventDefault();
+            gestureActiveRef.current = false;
+        };
+
+        el.addEventListener('wheel', handleWheel, { passive: false });
+        el.addEventListener('gesturestart', handleGestureStart, { passive: false });
+        el.addEventListener('gesturechange', handleGestureChange, { passive: false });
+        el.addEventListener('gestureend', handleGestureEnd);
+        return () => {
+            el.removeEventListener('wheel', handleWheel);
+            el.removeEventListener('gesturestart', handleGestureStart);
+            el.removeEventListener('gesturechange', handleGestureChange);
+            el.removeEventListener('gestureend', handleGestureEnd);
+        };
+    }, [applyZoomAt, clampOffsetToWorld, getCanvasAnchor, shouldIgnorePanTarget]);
 
     const addNode = useCallback((type: Node['type'], x: number, y: number, parentId?: string, sourceSelection?: string) => {
         markLocalEdit();
@@ -654,9 +837,11 @@ export const InfiniteCanvas = () => {
 
     const getNextSpawnScreenPoint = useCallback((type: Node['type']) => {
         spawnIndexRef.current += 1;
+        // Half the node size in world units, converted to screen pixels so the node is centred on screen.
+        const currentZoom = zoomRef.current;
         return {
-            x: window.innerWidth / 2 - (type === 'note' ? 125 : 200),
-            y: window.innerHeight / 2 - (type === 'note' ? 100 : type === 'drawing' ? 200 : 250),
+            x: window.innerWidth / 2 - (type === 'note' ? 125 : 200) * currentZoom,
+            y: window.innerHeight / 2 - (type === 'note' ? 100 : type === 'drawing' ? 200 : 250) * currentZoom,
         };
     }, []);
 
@@ -703,6 +888,24 @@ export const InfiniteCanvas = () => {
         markLocalEdit();
         setNodes((prev) => prev.map(n => n.id === id ? { ...n, systemPrompt } : n));
     }, [markLocalEdit]);
+
+    // undefined means the window follows the global "windows at rest" setting.
+    const updateNodeVisibility = useCallback((id: string, visibility: WindowPreset | undefined) => {
+        markLocalEdit();
+        setNodes((prev) => prev.map(n => n.id === id ? { ...n, visibility } : n));
+    }, [markLocalEdit]);
+
+    const applyWindowPreset = useCallback((preset: WindowPreset) => {
+        setWindowVisibility({ preset, custom: PRESETS[preset] });
+    }, []);
+
+    // Editing a row switches to Custom. It starts from whatever the rows currently show.
+    const editWindowToggles = useCallback((patch: Partial<VisibilityToggles>) => {
+        setWindowVisibility((prev) => {
+            const base = prev.preset === 'custom' ? prev.custom : PRESETS[prev.preset];
+            return { preset: 'custom', custom: { ...base, ...patch } };
+        });
+    }, []);
 
     const deleteNodeImmediately = useCallback((id: string) => {
         markLocalEdit();
@@ -855,6 +1058,20 @@ export const InfiniteCanvas = () => {
             }
 
             if (isTextEntryTarget(e.target)) return;
+
+            if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+                if (e.key === '=' || e.key === '+') {
+                    e.preventDefault();
+                    zoomIn();
+                } else if (e.key === '-' || e.key === '_') {
+                    e.preventDefault();
+                    zoomOut();
+                } else if (e.key === '0') {
+                    e.preventDefault();
+                    resetZoom();
+                }
+                return;
+            }
             if (e.metaKey || e.ctrlKey || e.altKey) return;
 
             if (e.code === 'Digit1' || e.code === 'Numpad1') {
@@ -890,7 +1107,7 @@ export const InfiniteCanvas = () => {
             window.removeEventListener('keyup', handleKeyUp);
             window.removeEventListener('blur', handleWindowBlur);
         };
-    }, [addNode, getNextSpawnScreenPoint]);
+    }, [addNode, getNextSpawnScreenPoint, zoomIn, zoomOut, resetZoom]);
 
     const dockButtonClass = clsx(
         "inline-flex h-8 items-center justify-center border text-xs font-medium leading-none tracking-wide transition-colors",
@@ -914,29 +1131,18 @@ export const InfiniteCanvas = () => {
     const dockContextOrderClass = 'order-2';
     const dockSettingsOrderClass = dockPosition === 'top' ? 'order-3' : 'order-1';
     const minimapPositionClass = dockPosition === 'bottom' ? 'bottom-[8.25rem]' : 'bottom-4';
-    const gridLineColor = useMemo(() => {
-        const hex = textColor.replace('#', '');
-        if (hex.length !== 6) return isDarkMode ? 'rgba(235, 243, 244, 0.08)' : 'rgba(27, 43, 51, 0.1)';
-        const r = Number.parseInt(hex.slice(0, 2), 16);
-        const g = Number.parseInt(hex.slice(2, 4), 16);
-        const b = Number.parseInt(hex.slice(4, 6), 16);
-        if ([r, g, b].some(Number.isNaN)) return isDarkMode ? 'rgba(235, 243, 244, 0.08)' : 'rgba(27, 43, 51, 0.1)';
-        const alpha = isDarkMode ? 0.14 : 0.09;
-        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }, [textColor, isDarkMode]);
     const panelRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const segmentRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-md)]';
     const segmentButtonRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-sm)]';
-    const accentTextColor = useMemo(() => {
-        const hex = accentColor.replace('#', '');
-        if (hex.length !== 6) return '#f8fffd';
-        const r = Number.parseInt(hex.slice(0, 2), 16);
-        const g = Number.parseInt(hex.slice(2, 4), 16);
-        const b = Number.parseInt(hex.slice(4, 6), 16);
-        if ([r, g, b].some(Number.isNaN)) return '#f8fffd';
-        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        return luminance > 150 ? '#1b2b33' : '#f8fffd';
-    }, [accentColor]);
+    // What the settings rows show: the preset's values, or the custom values when Custom is selected.
+    const shownWindowToggles = windowVisibility.preset === 'custom' ? windowVisibility.custom : PRESETS[windowVisibility.preset];
+    const windowRows = [
+        { key: 'background', label: 'Background', value: shownWindowToggles.background ? 'On' : 'Off', onToggle: () => editWindowToggles({ background: !shownWindowToggles.background }) },
+        { key: 'border', label: 'Border', value: shownWindowToggles.border ? 'On' : 'Off', onToggle: () => editWindowToggles({ border: !shownWindowToggles.border }) },
+        { key: 'title', label: 'Title', value: TRI_STATE_LABELS[shownWindowToggles.title], onToggle: () => editWindowToggles({ title: cycleTriState(shownWindowToggles.title) }) },
+        { key: 'bubbles', label: 'Bubbles', value: shownWindowToggles.bubbles ? 'On' : 'Off', onToggle: () => editWindowToggles({ bubbles: !shownWindowToggles.bubbles }) },
+        { key: 'inputBar', label: 'Input bar', value: TRI_STATE_LABELS[shownWindowToggles.inputBar], onToggle: () => editWindowToggles({ inputBar: cycleTriState(shownWindowToggles.inputBar) }) },
+    ];
     const renderedNodes = useMemo(() => (
         nodes.map((node) => {
             if (node.type === 'chat') {
@@ -952,13 +1158,16 @@ export const InfiniteCanvas = () => {
                         onDelete={() => deleteNode(node.id)}
                         isBeautifulUI={isBeautifulUI}
                         sharpEdges={sharpEdges}
-                        accentColor={accentColor}
                         animationsEnabled={animationsEnabled}
+                        markdownEnabled={markdownEnabled}
+                        windowVisibility={windowVisibility}
+                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
                         onAddToContext={(text) => addToContext(text, node.id)}
                         onBranchFromMessage={(messageIndex) => branchFromChatMessage(node.id, messageIndex)}
                         onSpawnChats={(specs) => spawnChatsFromNode(node.id, specs)}
                         setGlobalSelection={(sel) => setGlobalSelection(sel ? { ...sel, nodeId: node.id } : null)}
                         onMouseDown={() => bringToFront(node.id)}
+                        zoom={zoom}
                     />
                 );
             }
@@ -972,10 +1181,12 @@ export const InfiniteCanvas = () => {
                         onDelete={() => deleteNode(node.id)}
                         isBeautifulUI={isBeautifulUI}
                         sharpEdges={sharpEdges}
-                        accentColor={accentColor}
                         onMouseDown={() => bringToFront(node.id)}
                         setGlobalSelection={(sel) => setGlobalSelection(sel ? { ...sel, nodeId: node.id } : null)}
                         onAddToContext={addToContext}
+                        zoom={zoom}
+                        windowVisibility={windowVisibility}
+                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
                     />
                 );
             }
@@ -988,18 +1199,20 @@ export const InfiniteCanvas = () => {
                         onDelete={() => deleteNode(node.id)}
                         isBeautifulUI={isBeautifulUI}
                         sharpEdges={sharpEdges}
-                        accentColor={accentColor}
                         onMouseDown={() => bringToFront(node.id)}
                         onAddToContext={addToContext}
+                        zoom={zoom}
+                        windowVisibility={windowVisibility}
+                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
                     />
                 );
             }
             return null;
         })
     ), [
-        accentColor,
         addToContext,
         animationsEnabled,
+        markdownEnabled,
         branchFromChatMessage,
         spawnChatsFromNode,
         bringToFront,
@@ -1013,29 +1226,30 @@ export const InfiniteCanvas = () => {
         updateNodeSystemPrompt,
         updateNodeTitle,
         updateNodeMessages,
-        updateNodePos
+        updateNodePos,
+        updateNodeVisibility,
+        windowVisibility,
+        zoom
     ]);
 
     const minimapDots = useMemo(() => (
         nodes.map((node) => (
             <div
                 key={node.id}
-                className={clsx("absolute border border-[#1b2b33]/30", sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-min)]")}
+                className={clsx("absolute border border-foreground/30", sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-min)]")}
                 style={{
                     left: `${((node.x - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`,
                     top: `${((node.y - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`,
                     width: '4px',
                     height: '4px',
-                    backgroundColor: node.color || accentColor
+                    backgroundColor: node.color || "var(--primary)"
                 }}
             />
         ))
-    ), [nodes, sharpEdges, accentColor]);
+    ), [nodes, sharpEdges]);
 
     const cssVars = {
-        '--canvas-accent-70': `${accentColor}b3`,
-        '--canvas-accent': accentColor,
-        '--canvas-radius': `${sharpEdges ? 0 : cornerRadius}px`,
+        '--canvas-radius':`${sharpEdges ? 0 : cornerRadius}px`,
         '--canvas-radius-md': `${sharpEdges ? 0 : Math.max(0, cornerRadius - 4)}px`,
         '--canvas-radius-sm': `${sharpEdges ? 0 : Math.max(0, cornerRadius - 8)}px`,
         '--canvas-radius-xs': `${sharpEdges ? 0 : Math.max(0, cornerRadius - 10)}px`,
@@ -1051,7 +1265,6 @@ export const InfiniteCanvas = () => {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
-            onWheel={onWheel}
             onDoubleClick={(e) => {
                 if (e.target === canvasRef.current || (e.target as HTMLElement).classList.contains('canvas-area')) {
                     addNode('note', e.clientX, e.clientY);
@@ -1062,9 +1275,9 @@ export const InfiniteCanvas = () => {
                 cursor: isPanning ? 'grabbing' : (isSpacePanning || activeTool === 'hand' ? 'grab' : 'default'),
                 ...(isBeautifulUI
                     ? {
-                        backgroundImage: `linear-gradient(${gridLineColor} 1px, transparent 1px), linear-gradient(90deg, ${gridLineColor} 1px, transparent 1px)`,
+                        backgroundImage: `linear-gradient(var(--canvas-grid) 1px, transparent 1px), linear-gradient(90deg, var(--canvas-grid) 1px, transparent 1px)`,
                         backgroundPosition: `${offset.x}px ${offset.y}px`,
-                        backgroundSize: `${gridResolution * 2}px ${gridResolution * 2}px`,
+                        backgroundSize: `${gridResolution * 2 * zoom}px ${gridResolution * 2 * zoom}px`,
                     }
                     : {})
             }}
@@ -1113,8 +1326,8 @@ export const InfiniteCanvas = () => {
                         </div>
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                             <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">UI Mode</div>
-                                <div className="text-[10px] opacity-70">Fast mode minimizes effects. Beautiful restores depth and shadows.</div>
+                                <div className="text-[12px] font-semibold">Effects</div>
+                                <div className="text-[10px] opacity-70">Shadows, grid and blur.</div>
                             </div>
                             <button
                                 className={clsx(
@@ -1122,10 +1335,62 @@ export const InfiniteCanvas = () => {
                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                                 )}
                                 onClick={() => setIsBeautifulUI((prev) => !prev)}
-                                title="Toggle UI quality"
+                                title="Toggle effects"
                             >
-                                {isBeautifulUI ? 'Beautiful' : 'Fast'}
+                                {isBeautifulUI ? 'On' : 'Off'}
                             </button>
+                        </div>
+                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
+                            <div className="min-w-0">
+                                <div className="text-[12px] font-semibold">Windows at rest</div>
+                                <div className="text-[10px] opacity-70">How chat, note and drawing windows look when not hovered. Hover always shows everything.</div>
+                            </div>
+                            <div
+                                role="radiogroup"
+                                aria-label="Windows at rest"
+                                className={clsx(
+                                    "flex items-center gap-1 border border-border bg-card p-1",
+                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
+                                )}
+                            >
+                                {[...WINDOW_PRESETS, 'custom' as const].map((mode) => {
+                                    const selected = windowVisibility.preset === mode;
+                                    return (
+                                        <button
+                                            key={mode}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={selected}
+                                            className={clsx(
+                                                "inline-flex h-8 flex-1 items-center justify-center px-2 text-[11px] font-semibold",
+                                                sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
+                                                selected ? "text-primary-foreground" : "text-foreground hover:bg-secondary"
+                                            )}
+                                            style={selected ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
+                                            onClick={() => (mode === 'custom' ? editWindowToggles({}) : applyWindowPreset(mode))}
+                                        >
+                                            {PRESET_LABELS[mode]}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                                {windowRows.map((row) => (
+                                    <button
+                                        key={row.key}
+                                        type="button"
+                                        className={clsx(
+                                            "inline-flex h-8 items-center justify-between gap-2 border border-border/80 bg-background/80 px-2.5 text-[11px] font-semibold text-foreground hover:bg-secondary",
+                                            sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
+                                        )}
+                                        onClick={row.onToggle}
+                                        title={`Toggle ${row.label.toLowerCase()} at rest`}
+                                    >
+                                        <span className="opacity-80">{row.label}</span>
+                                        <span>{row.value}</span>
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                             <div className="min-w-0">
@@ -1140,7 +1405,7 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setSnapToGrid((prev) => !prev)}
                                 title="Toggle snapping"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 {snapToGrid ? 'On' : 'Off'}
                             </button>
@@ -1159,7 +1424,7 @@ export const InfiniteCanvas = () => {
                                         "h-9 w-16 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2 text-[11px] font-semibold",
                                         sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                                     )}
-                                    style={{ color: textColor }}
+                                    style={{ color: 'var(--foreground)' }}
                                 />
                             </div>
                         </div>
@@ -1186,7 +1451,7 @@ export const InfiniteCanvas = () => {
                                             "h-9 w-16 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2 text-[11px] font-semibold",
                                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                                         )}
-                                        style={{ color: textColor }}
+                                        style={{ color: 'var(--foreground)' }}
                                     />
                                 </label>
                                 <button
@@ -1196,7 +1461,7 @@ export const InfiniteCanvas = () => {
                                     )}
                                     onClick={() => setSharpEdges((prev) => !prev)}
                                     title="Toggle edge style"
-                                    style={{ color: textColor }}
+                                    style={{ color: 'var(--foreground)' }}
                                 >
                                     {sharpEdges ? 'Sharp' : 'Rounded'}
                                 </button>
@@ -1212,7 +1477,7 @@ export const InfiniteCanvas = () => {
                                 sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
                                 isBeautifulUI
                                     ? "border-border bg-card"
-                                    : "border-[#776a54]/45 bg-[#f0e5cf]"
+                                    : "border-border bg-muted"
                             )}>
                                 <button
                                     className={clsx(
@@ -1223,7 +1488,7 @@ export const InfiniteCanvas = () => {
                                             : "text-foreground hover:bg-secondary"
                                     )}
                                     onClick={() => setDockPosition('top')}
-                                    style={dockPosition === 'top' ? { backgroundColor: accentColor } : { color: textColor }}
+                                    style={dockPosition === 'top' ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
                                 >
                                     Top
                                 </button>
@@ -1236,7 +1501,7 @@ export const InfiniteCanvas = () => {
                                             : "text-foreground hover:bg-secondary"
                                     )}
                                     onClick={() => setDockPosition('bottom')}
-                                    style={dockPosition === 'bottom' ? { backgroundColor: accentColor } : { color: textColor }}
+                                    style={dockPosition === 'bottom' ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
                                 >
                                     Bottom
                                 </button>
@@ -1245,7 +1510,7 @@ export const InfiniteCanvas = () => {
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                             <div className="min-w-0">
                                 <div className="text-[12px] font-semibold">Minimap</div>
-                                <div className="text-[10px] opacity-70">Toggle the minimap overlay in both UI modes.</div>
+                                <div className="text-[10px] opacity-70">Toggle the minimap overlay.</div>
                             </div>
                             <button
                                 className={clsx(
@@ -1254,7 +1519,7 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setShowMinimap((prev) => !prev)}
                                 title="Toggle minimap"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <MapIcon size={13} />
                                 {showMinimap ? 'Shown' : 'Hidden'}
@@ -1272,7 +1537,7 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setShowButtonLabels((prev) => !prev)}
                                 title="Toggle button labels"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 {showButtonLabels ? 'Shown' : 'Hidden'}
                             </button>
@@ -1289,9 +1554,26 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setAnimationsEnabled((prev) => !prev)}
                                 title="Toggle animations"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 {animationsEnabled ? 'On' : 'Off'}
+                            </button>
+                        </div>
+                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                            <div className="min-w-0">
+                                <div className="text-[12px] font-semibold">Markdown</div>
+                                <div className="text-[10px] opacity-70">Render formatting and let the AI use Markdown</div>
+                            </div>
+                            <button
+                                className={clsx(
+                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
+                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
+                                )}
+                                onClick={() => setMarkdownEnabled((prev) => !prev)}
+                                title="Toggle Markdown rendering and formatting"
+                                style={{ color: 'var(--foreground)' }}
+                            >
+                                {markdownEnabled ? 'On' : 'Off'}
                             </button>
                         </div>
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
@@ -1300,51 +1582,58 @@ export const InfiniteCanvas = () => {
                                 <div className="text-[10px] opacity-70">Accent, text, and background colors.</div>
                             </div>
                             <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
-                                <label
-                                    className={clsx(
-                                        "inline-flex h-9 items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                    )}
+                                <ColorSettingInput
+                                    label="Accent"
                                     title="Accent color"
-                                >
-                                    <span>Accent</span>
-                                    <input
-                                        type="color"
-                                        value={accentColor}
-                                        onChange={(e) => setAccentColor(e.target.value)}
-                                        className="h-5 w-5 cursor-pointer border-none bg-transparent p-0"
-                                    />
-                                </label>
-                                <label
-                                    className={clsx(
-                                        "inline-flex h-9 items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                    )}
+                                    seed="accent"
+                                    value={resolvedSeeds.accent}
+                                    sharpEdges={sharpEdges}
+                                    onPreview={previewThemeSeed}
+                                    onCommit={commitThemeSeed}
+                                />
+                                <ColorSettingInput
+                                    label="Text"
                                     title="Foreground / Text color"
-                                >
-                                    <span>Text</span>
-                                    <input
-                                        type="color"
-                                        value={textColor}
-                                        onChange={(e) => setTextColor(e.target.value)}
-                                        className="h-5 w-5 cursor-pointer border-none bg-transparent p-0"
-                                    />
-                                </label>
-                                <label
+                                    seed="text"
+                                    value={resolvedSeeds.text}
+                                    sharpEdges={sharpEdges}
+                                    onPreview={previewThemeSeed}
+                                    onCommit={commitThemeSeed}
+                                />
+                                <ColorSettingInput
+                                    label="BG"
+                                    title="Background color"
+                                    seed="background"
+                                    value={resolvedSeeds.background}
+                                    sharpEdges={sharpEdges}
+                                    onPreview={previewThemeSeed}
+                                    onCommit={commitThemeSeed}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setAccentColor(LIGHT_DEFAULTS.accent);
+                                        setTextColor(LIGHT_DEFAULTS.text);
+                                        setSurfaceColor(LIGHT_DEFAULTS.background);
+                                    }}
                                     className={clsx(
-                                        "inline-flex h-9 items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer",
+                                        "inline-flex h-9 items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors",
                                         sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                                     )}
-                                    title="Background color"
+                                    title="Reset colours to the defaults for this mode"
                                 >
-                                    <span>BG</span>
-                                    <input
-                                        type="color"
-                                        value={surfaceColor}
-                                        onChange={(e) => setSurfaceColor(e.target.value)}
-                                        className="h-5 w-5 cursor-pointer border-none bg-transparent p-0"
-                                    />
-                                </label>
+                                    Reset colours
+                                </button>
+                                <div className="flex items-center gap-1" aria-label="Palette preview">
+                                    {['--background', '--card', '--foreground', '--primary', '--secondary', '--muted', '--border', '--destructive', '--success', '--warning', '--chart-2', '--chart-3', '--msg-memory-req-bg', '--msg-memory-res-bg'].map((name) => (
+                                        <span
+                                            key={name}
+                                            title={name}
+                                            className="h-4 w-4 shrink-0 border border-border/60"
+                                            style={{ backgroundColor: `var(${name})` }}
+                                        />
+                                    ))}
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1360,10 +1649,10 @@ export const InfiniteCanvas = () => {
                             panelRadiusClass,
                             isBeautifulUI
                                 ? "border-border"
-                                : "border-[#776a54]/45 bg-[#f5eddc]",
-                            isBeautifulUI && "shadow-[0_8px_20px_rgba(33,36,41,0.15)]"
+                                : "border-border bg-muted",
+                            isBeautifulUI && "shadow-[0_8px_20px_color-mix(in_oklab,var(--foreground)_15%,transparent)]"
                         )}
-                        style={isBeautifulUI ? { backgroundColor: surfaceColor, color: textColor } : undefined}
+                        style={isBeautifulUI ? { backgroundColor: 'var(--card)', color: 'var(--foreground)' } : undefined}
                     >
                         <div className="flex items-center gap-2">
                             <span className="shrink-0 px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Context:</span>
@@ -1380,7 +1669,7 @@ export const InfiniteCanvas = () => {
                                             key={item.id}
                                             onClick={() => removeFromContext(item.id)}
                                             className={clsx(
-                                                "flex h-8 shrink-0 items-center gap-1 border px-2.5 text-[11px] hover:border-red-500/40 hover:text-red-700 hover:line-through",
+                                                "flex h-8 shrink-0 items-center gap-1 border px-2.5 text-[11px] hover:border-destructive/40 hover:text-destructive hover:line-through",
                                                 sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
                                                 isBeautifulUI
                                                     ? "border-border bg-card text-foreground"
@@ -1393,9 +1682,9 @@ export const InfiniteCanvas = () => {
                                                 <span className={clsx(
                                                     "inline-flex items-center gap-1 border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.08em]",
                                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                                    isBeautifulUI ? "border-[#1b2b33]/20 bg-[#ffffffcc]" : "border-[#776a54]/35 bg-[#ffffffb8]"
+                                                    isBeautifulUI ? "border-foreground/20 bg-card/80" : "border-border bg-card/70"
                                                 )}>
-                                                    <ImageIcon size={10} style={{ color: accentColor }} />
+                                                    <ImageIcon size={10} style={{ color: 'var(--primary)' }} />
                                                     Img
                                                 </span>
                                             )}
@@ -1409,7 +1698,7 @@ export const InfiniteCanvas = () => {
                                     setContextBuffer([]);
                                 }}
                                 className={clsx(
-                                    "inline-flex h-8 shrink-0 items-center border px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-red-700 hover:bg-red-50",
+                                    "inline-flex h-8 shrink-0 items-center border px-2.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-destructive hover:bg-destructive/10",
                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
                                     isBeautifulUI
                                         ? "border-destructive/30 bg-card"
@@ -1447,7 +1736,7 @@ export const InfiniteCanvas = () => {
                             "flex h-10 items-center gap-1 border p-1",
                             segmentRadiusClass,
                             isBeautifulUI
-                                ? "border-border bg-[#fff8ed]"
+                                ? "border-border bg-card"
                                 : "border-transparent bg-transparent"
                             )}>
                             <button
@@ -1461,7 +1750,7 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setActiveTool('select')}
                                 title="Select mode"
-                                style={activeTool === 'select' ? { backgroundColor: accentColor, color: accentTextColor } : { color: textColor }}
+                                style={activeTool === 'select' ? { backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' } : { color: 'var(--foreground)' }}
                             >
                                 <MousePointer2 size={13} />
                                 {showButtonLabels && <span>Select</span>}
@@ -1477,7 +1766,7 @@ export const InfiniteCanvas = () => {
                                 )}
                                 onClick={() => setActiveTool('hand')}
                                 title="Hand mode"
-                                style={activeTool === 'hand' ? { backgroundColor: accentColor, color: accentTextColor } : { color: textColor }}
+                                style={activeTool === 'hand' ? { backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' } : { color: 'var(--foreground)' }}
                             >
                                 <Hand size={13} />
                                 {showButtonLabels && <span>Pan</span>}
@@ -1512,7 +1801,7 @@ export const InfiniteCanvas = () => {
                                     }
                                 }}
                                 title="New Chat (1)"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <MessageSquare size={13} />
                                 {showButtonLabels && <span>New Chat</span>}
@@ -1524,7 +1813,7 @@ export const InfiniteCanvas = () => {
                                     addNode('note', point.x, point.y);
                                 }}
                                 title="New Note (2)"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <StickyNote size={13} />
                                 {showButtonLabels && <span>New Note</span>}
@@ -1536,7 +1825,7 @@ export const InfiniteCanvas = () => {
                                     addNode('drawing', point.x, point.y);
                                 }}
                                 title="New Drawing (3)"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <Pencil size={13} />
                                 {showButtonLabels && <span>New Drawing</span>}
@@ -1545,7 +1834,7 @@ export const InfiniteCanvas = () => {
                                 className={dockSettingsButtonClass}
                                 onClick={() => setShowCanvasSettings((prev) => !prev)}
                                 title="Canvas settings"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <Settings2 size={13} />
                                 {showButtonLabels && <span>Settings</span>}
@@ -1553,10 +1842,10 @@ export const InfiniteCanvas = () => {
                             <button
                                 className={dockButtonClass}
                                 onClick={() => {
-                                    alert('Shortcuts:\n1 = New Chat\n2 = New Note\n3 = New Drawing\nHold Space + Drag = Pan');
+                                    alert('Shortcuts:\n1 = New Chat\n2 = New Note\n3 = New Drawing\nHold Space + Drag = Pan\nCtrl/Cmd + Wheel or Pinch = Zoom\nCtrl/Cmd + / - = Zoom in / out\nCtrl/Cmd + 0 = Reset zoom');
                                 }}
                                 title="Help & Shortcuts"
-                                style={{ color: textColor }}
+                                style={{ color: 'var(--foreground)' }}
                             >
                                 <Keyboard size={13} />
                                 {showButtonLabels && <span>Shortcuts</span>}
@@ -1576,8 +1865,8 @@ export const InfiniteCanvas = () => {
                     isBeautifulUI
                         ? "border-white/30 shadow-[0_16px_40px_rgba(33,36,41,0.18)]"
                         : (isMinimapHovered || isMinimapDragging
-                            ? "border-[#776a54]/35 bg-[#eadfcb]/90 shadow-none"
-                            : "border-transparent bg-[#eadfcb]/72 shadow-none"),
+                            ? "border-border bg-secondary/90 shadow-none"
+                            : "border-transparent bg-secondary/70 shadow-none"),
                     sharpEdges ? "rounded-none" : "rounded-[28px]"
                 )}
                     data-ui-overlay
@@ -1589,7 +1878,7 @@ export const InfiniteCanvas = () => {
                     onPointerEnter={() => setIsMinimapHovered(true)}
                     onPointerLeave={() => setIsMinimapHovered(false)}
                     style={{
-                        backgroundColor: isBeautifulUI ? `${surfaceColor}cc` : undefined,
+                        backgroundColor: isBeautifulUI ? "var(--canvas-glass)" : undefined,
                         touchAction: 'none',
                     }}
                 >
@@ -1600,7 +1889,7 @@ export const InfiniteCanvas = () => {
                         )}
                         style={{
                             background: isBeautifulUI
-                                ? `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42), transparent 38%), radial-gradient(circle at 70% 72%, ${accentColor}1f, transparent 45%)`
+                                ? `radial-gradient(circle at 32% 28%, color-mix(in oklab, var(--card) 42%, transparent), transparent 38%), radial-gradient(circle at 70% 72%, color-mix(in oklab, var(--primary) 12%, transparent), transparent 45%)`
                                 : undefined,
                         }}
                     />
@@ -1609,18 +1898,54 @@ export const InfiniteCanvas = () => {
                         <div
                             className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full"
                             style={{
-                                left: `${(((-offset.x + window.innerWidth / 2) - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`,
-                                top: `${(((-offset.y + window.innerHeight / 2) - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`,
+                                left: `${((((-offset.x + window.innerWidth / 2) / zoom) - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`,
+                                top: `${((((-offset.y + window.innerHeight / 2) / zoom) - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`,
                                 width: '30px',
                                 height: '30px',
-                                background: `radial-gradient(circle, ${accentColor}40 0%, ${accentColor}24 45%, ${accentColor}10 70%, transparent 100%)`,
+                                background: `radial-gradient(circle, color-mix(in oklab, var(--primary) 25%, transparent) 0%, color-mix(in oklab, var(--primary) 14%, transparent) 45%, color-mix(in oklab, var(--primary) 6%, transparent) 70%, transparent 100%)`,
                                 filter: 'blur(2px)',
-                                boxShadow: `0 0 22px ${accentColor}30`,
+                                boxShadow: `0 0 22px color-mix(in oklab, var(--primary) 19%, transparent)`,
                             }}
                         />
                     </div>
                 </div>
             )}
+
+            <div
+                data-ui-overlay
+                className={clsx(
+                    "fixed left-4 z-[1000] hidden items-center gap-1 border border-border/80 bg-card/90 p-1 text-foreground shadow-sm backdrop-blur-sm md:flex",
+                    minimapPositionClass,
+                    sharpEdges ? "rounded-none" : "rounded-full"
+                )}
+            >
+                <button
+                    type="button"
+                    onClick={zoomOut}
+                    title="Zoom out (Ctrl/Cmd -)"
+                    aria-label="Zoom out"
+                    className={clsx("inline-flex h-7 w-7 items-center justify-center hover:bg-secondary", sharpEdges ? "rounded-none" : "rounded-full")}
+                >
+                    <ZoomOut size={14} />
+                </button>
+                <button
+                    type="button"
+                    onClick={resetZoom}
+                    title="Reset zoom to 100% (Ctrl/Cmd 0)"
+                    className={clsx("inline-flex h-7 w-14 items-center justify-center text-[11px] font-semibold tabular-nums hover:bg-secondary", sharpEdges ? "rounded-none" : "rounded-full")}
+                >
+                    {Math.round(zoom * 100)}%
+                </button>
+                <button
+                    type="button"
+                    onClick={zoomIn}
+                    title="Zoom in (Ctrl/Cmd +)"
+                    aria-label="Zoom in"
+                    className={clsx("inline-flex h-7 w-7 items-center justify-center hover:bg-secondary", sharpEdges ? "rounded-none" : "rounded-full")}
+                >
+                    <ZoomIn size={14} />
+                </button>
+            </div>
 
             {/* Global Selection Menu */}
             {globalSelection && (
@@ -1645,7 +1970,13 @@ export const InfiniteCanvas = () => {
 
             <div
                 className="absolute inset-0"
-                style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0px)`, willChange: 'transform' }}
+                style={{
+                    transform: isZooming
+                        ? `translate3d(${offset.x}px, ${offset.y}px, 0px) scale(${zoom})`
+                        : `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
+                    transformOrigin: '0 0',
+                    willChange: isZooming ? 'transform' : 'auto',
+                }}
             >
                 {renderedNodes}
             </div>
@@ -1653,7 +1984,7 @@ export const InfiniteCanvas = () => {
                 href="https://anuragjha.me"
                 target="_blank"
                 rel="author"
-                className="fixed bottom-3 right-4 z-[999] text-[11px] text-zinc-500 hover:text-black font-mono transition-colors"
+                className="fixed bottom-3 right-4 z-[999] text-[11px] text-muted-foreground hover:text-foreground font-mono transition-colors"
             >
                 by Anurag Jha
             </a>

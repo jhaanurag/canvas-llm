@@ -23,7 +23,8 @@ export async function* streamGeminiResponse(
     history: ChatHistoryEntry[] = [],
     files: { data: string; mimeType: string }[] = [],
     systemPrompt: string = 'You are a helpful AI assistant. Do not reveal the internal workings to the user.',
-    promptMode?: PromptMode
+    promptMode?: PromptMode,
+    markdown?: boolean
 ) {
     const messages: ChatMessage[] = [
         { role: 'system', content: systemPrompt },
@@ -66,7 +67,9 @@ export async function* streamGeminiResponse(
         // Orchestration/subagent instruction text is injected server-side by
         // /api/llm based on this flag — it never leaves the server, so it
         // doesn't show up in the browser's network tab or the JS bundle.
-        ...(promptMode ? { promptMode } : {})
+        ...(promptMode ? { promptMode } : {}),
+        // Formatting guidance is also spliced in server-side from this flag (see /api/llm).
+        ...(markdown !== undefined ? { markdown } : {})
     };
 
     try {

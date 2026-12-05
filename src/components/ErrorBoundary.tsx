@@ -32,12 +32,12 @@ export class ErrorBoundary extends Component<Props, State> {
         return this.props.fallback;
       }
       return (
-        <div className="flex h-screen w-screen items-center justify-center bg-[#fff8ed]">
-          <div className="max-w-md space-y-4 rounded-xl border border-red-200 bg-white p-8 shadow-lg">
-            <h2 className="text-lg font-semibold text-red-800">
+        <div className="flex h-screen w-screen items-center justify-center bg-background">
+          <div className="max-w-md space-y-4 rounded-xl border border-destructive/30 bg-card p-8 shadow-lg">
+            <h2 className="text-lg font-semibold text-destructive">
               Something went wrong
             </h2>
-            <p className="text-sm text-red-600">
+            <p className="text-sm text-destructive/80">
               {this.state.error?.message || "An unexpected error occurred."}
             </p>
             <button
@@ -45,7 +45,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 this.setState({ hasError: false, error: null });
                 window.location.reload();
               }}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-red-700"
+              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground transition hover:bg-destructive/90"
             >
               Reload page
             </button>
