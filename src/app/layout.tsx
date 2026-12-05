@@ -25,6 +25,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: "try{var d=document.documentElement,v=JSON.parse(localStorage.getItem('canvas-theme-vars')||'{}');for(var k in v)d.style.setProperty(k,v[k]);if(localStorage.getItem('canvas-theme')==='dark')d.classList.add('dark')}catch(e){}" }} />
+      </head>
       <body
         className={`${brandSans.variable} ${brandMono.variable} antialiased`}
       >

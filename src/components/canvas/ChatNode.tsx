@@ -85,13 +85,18 @@ const ChatNodeComponent = ({
             setInput(initialPrompt);
             setTimeout(() => {
                 if (inputRef.current) {
-                    inputRef.current.focus();
+                    if (shouldAutoFocus && !node.autoSend) inputRef.current.focus({ preventScroll: true });
                     const end = initialPrompt.length;
                     inputRef.current.setSelectionRange(end, end);
                 }
             }, 10);
         }
-    }, [input, node.initialPrompt, node.messages.length]);
+    }, [input, node.initialPrompt, node.messages.length, node.autoSend, shouldAutoFocus]);
+
+    // Focus a freshly created chat without scrolling the canvas. Spawned chats (autoSend) never take focus.
+    useEffect(() => {
+        if (shouldAutoFocus && !node.autoSend) inputRef.current?.focus({ preventScroll: true });
+    }, [shouldAutoFocus, node.autoSend]);
     const [isDragging, setIsDragging] = useState(false);
     const [activePanel, setActivePanel] = useState<'chat' | 'system' | 'memory'>('chat');
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
@@ -971,7 +976,6 @@ const ChatNodeComponent = ({
                             controlRadiusClass,
                             chrome.inputControl
                         )}
-                        autoFocus={shouldAutoFocus}
                     />
                     <Button
                         onClick={() => sendMessage()}

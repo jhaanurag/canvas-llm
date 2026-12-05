@@ -37,6 +37,7 @@ const UNSAVED_DRAFT_KEY = 'canvas-unsaved-state';
 const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 2.5;
 const ZOOM_BUTTON_STEP = 1.15;
+const CHAT_NODE_HEIGHT = 500;
 
 function clampZoom(value: number) {
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
@@ -56,6 +57,11 @@ function applyThemeToRoot(seeds: ThemeSeeds) {
         if (vars[name] !== appliedThemeVars[name]) style.setProperty(name, vars[name]);
     }
     appliedThemeVars = vars;
+    try {
+        window.localStorage.setItem('canvas-theme-vars', JSON.stringify(vars));
+    } catch {
+        // Storage can be full or blocked. The theme still applies for this session.
+    }
 }
 
 /**
@@ -333,10 +339,12 @@ export const InfiniteCanvas = () => {
     }, [isDarkMode, preferencesLoaded]);
 
     // Every theme colour is derived from the committed seeds. Writing them onto <html> means portals and popovers get them too.
+    // Waits for saved preferences, so the defaults never overwrite the stored theme vars before they load.
     useEffect(() => {
+        if (!preferencesLoaded) return;
         themeDraftRef.current = { accent: accentColor, text: textColor, background: surfaceColor, dark: isDarkMode };
         applyThemeToRoot(themeDraftRef.current);
-    }, [accentColor, textColor, surfaceColor, isDarkMode]);
+    }, [preferencesLoaded, accentColor, textColor, surfaceColor, isDarkMode]);
 
     // Drag ticks only update the DOM. One frame per burst of ticks, no React state.
     const previewThemeSeed = useCallback((seed: ThemeSeedKey, hex: string) => {
@@ -802,11 +810,11 @@ export const InfiniteCanvas = () => {
         };
     }, [applyZoomAt, clampOffsetToWorld, getCanvasAnchor, shouldIgnorePanTarget]);
 
-    const addNode = useCallback((type: Node['type'], x: number, y: number, parentId?: string, sourceSelection?: string) => {
+    const addNode = useCallback((type: Node['type'], x: number, y: number, parentId?: string, sourceSelection?: string, overrides?: Partial<Node>) => {
         markLocalEdit();
         const world = screenToWorld(x, y);
         const width = type === 'chat' ? 400 : type === 'note' ? 250 : 400;
-        const height = type === 'chat' ? 500 : type === 'note' ? 200 : 400;
+        const height = type === 'chat' ? CHAT_NODE_HEIGHT : type === 'note' ? 200 : 400;
         const rawX = snapToGrid ? Math.round(world.x / gridResolution) * gridResolution : world.x;
         const rawY = snapToGrid ? Math.round(world.y / gridResolution) * gridResolution : world.y;
         const clamped = clampNodePosition(rawX, rawY, width, height);
@@ -824,6 +832,7 @@ export const InfiniteCanvas = () => {
             color: type === 'chat' ? `#${Math.floor(Math.random() * 16777215).toString(16)}` : undefined,
             memoryEntries: type === 'chat' ? [] : undefined,
             createdAt: Date.now(),
+            ...overrides,
         };
         setNodes((prev) => [...prev, newNode]);
         if (parentId) {
@@ -954,25 +963,23 @@ export const InfiniteCanvas = () => {
 
     const spawnChatsFromNode = useCallback((nodeId: string, specs: { title?: string; prompt: string }[]) => {
         const sourceNode = nodes.find((entry) => entry.id === nodeId);
+        const toSpawn = specs.filter((spec) => spec.prompt.trim());
+        // One vertical column to the right of the source, centred on the source's vertical midpoint.
+        const columnGap = 40;
+        const columnHeight = toSpawn.length * (CHAT_NODE_HEIGHT + columnGap) - columnGap;
+        const sourceHeight = sourceNode?.height ?? CHAT_NODE_HEIGHT;
         const baseX = sourceNode ? sourceNode.x + sourceNode.width + 120 : 0;
-        const baseY = sourceNode ? sourceNode.y - 40 : 0;
+        const baseY = sourceNode ? sourceNode.y + sourceHeight / 2 - columnHeight / 2 : 0;
 
-        specs
-            .filter((spec) => spec.prompt.trim())
-            .forEach((spec, index) => {
-                const screenPoint = worldToScreen(baseX + (index % 2) * 440, baseY + Math.floor(index / 2) * 560);
-                const spawnedNode = addNode('chat', screenPoint.x, screenPoint.y, sourceNode?.id);
-                window.setTimeout(() => {
-                    markLocalEdit();
-                    setNodes((prev) => prev.map((entry) => entry.id === spawnedNode.id ? {
-                        ...entry,
-                        title: spec.title?.trim() || entry.title,
-                        initialPrompt: spec.prompt.trim(),
-                        autoSend: true,
-                    } : entry));
-                }, 40);
+        toSpawn.forEach((spec, index) => {
+            const screenPoint = worldToScreen(baseX, baseY + index * (CHAT_NODE_HEIGHT + columnGap));
+            addNode('chat', screenPoint.x, screenPoint.y, sourceNode?.id, undefined, {
+                title: spec.title?.trim() || undefined,
+                initialPrompt: spec.prompt.trim(),
+                autoSend: true,
             });
-    }, [addNode, markLocalEdit, nodes, worldToScreen]);
+        });
+    }, [addNode, nodes, worldToScreen]);
 
     const removeFromContext = useCallback((id: string) => {
         markLocalEdit();
@@ -1258,6 +1265,11 @@ export const InfiniteCanvas = () => {
         <div
             ref={canvasRef}
             className={clsx("canvas-area relative h-screen w-screen overflow-hidden font-sans", isPanning && "select-none")}
+            onScroll={(e) => {
+                // The canvas pans through its own offset. Any native scroll here (focus, scrollIntoView) would shift every node.
+                if (e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
+                if (e.currentTarget.scrollTop !== 0) e.currentTarget.scrollTop = 0;
+            }}
             onPointerDownCapture={onPointerDownCapture}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
