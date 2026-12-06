@@ -72,7 +72,7 @@ export function ColorSettingInput({ label, title, seed, value, sharpEdges, onPre
     return (
         <label
             className={clsx(
-                "inline-flex h-9 items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer",
+                "inline-flex h-8 items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors cursor-pointer",
                 sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
             )}
             title={title}

@@ -6,17 +6,14 @@ import { Node, Connection, Message, CanvasState, ContextItem, MemoryEntry, NodeR
 import { ChatNode } from './ChatNode';
 import { NoteNode } from './NoteNode';
 import { DrawingNode } from './DrawingNode';
-import { ColorSettingInput, type ThemeSeedKey } from './ColorSettingInput';
+import { type ThemeSeedKey } from './ColorSettingInput';
+import { SettingsPanel, SHORTCUTS_TEXT, type ConnectionLinesMode } from './SettingsPanel';
 import { SelectionMenu } from '@/components/ui/SelectionMenu';
 import { DARK_DEFAULTS, LIGHT_DEFAULTS, generateTheme, resolveSeeds, type ThemeSeeds } from '@/lib/theme';
 import {
     DEFAULT_GLOBAL_VISIBILITY,
-    PRESET_LABELS,
     PRESETS,
-    TRI_STATE_LABELS,
-    WINDOW_PRESETS,
     WINDOW_VISIBILITY_STORAGE_KEY,
-    cycleTriState,
     nextVisibilityOverride,
     parseGlobalVisibility,
     type GlobalVisibility,
@@ -25,7 +22,7 @@ import {
 } from '@/lib/visibility';
 import { v4 as uuidv4 } from 'uuid';
 import { clsx } from 'clsx';
-import { Hand, Image as ImageIcon, Keyboard, MapIcon, MessageSquare, Moon, MousePointer2, Pencil, Settings2, StickyNote, Sun, ZoomIn, ZoomOut } from 'lucide-react';
+import { Hand, Image as ImageIcon, Keyboard, MapIcon, MessageSquare, MousePointer2, Pencil, Settings2, StickyNote, ZoomIn, ZoomOut } from 'lucide-react';
 
 const WORLD_MIN_X = -5000;
 const WORLD_MAX_X = 5000;
@@ -208,7 +205,6 @@ function connectorPath(parent: ConnectorBox, child: ConnectorBox) {
 
 // 'all' draws every link ("Show"). 'hovered' draws only the hovered node's family ("Hover only").
 type ConnectorScope = 'all' | 'hovered';
-type ConnectionLinesMode = 'show' | 'hover' | 'hide';
 
 function parseConnectionLines(raw: string | null): ConnectionLinesMode {
     return raw === 'show' || raw === 'hide' ? raw : 'hover';
@@ -524,6 +520,14 @@ export const InfiniteCanvas = () => {
 
     const toggleDarkMode = useCallback(() => {
         setIsDarkMode((prev) => !prev);
+    }, []);
+    const resetColours = useCallback(() => {
+        setAccentColor(LIGHT_DEFAULTS.accent);
+        setTextColor(LIGHT_DEFAULTS.text);
+        setSurfaceColor(LIGHT_DEFAULTS.background);
+    }, []);
+    const showShortcuts = useCallback(() => {
+        alert(SHORTCUTS_TEXT);
     }, []);
     const markLocalEdit = useCallback(() => {}, []);
 
@@ -1391,7 +1395,6 @@ export const InfiniteCanvas = () => {
         sharpEdges ? "rounded-none" : "rounded-lg",
         "border-border/80 bg-background/80 text-foreground hover:bg-secondary hover:border-border"
     );
-    const dockSettingsWidthClass = "w-full max-w-[min(100vw-1.5rem,78rem)]";
     const dockContextWidthClass = "w-fit max-w-[min(100vw-1.5rem,74rem)]";
     const dockMenuWidthClass = "w-fit max-w-[calc(100vw-1.5rem)]";
     const dockContainerPositionClass = dockPosition === 'top'
@@ -1399,20 +1402,10 @@ export const InfiniteCanvas = () => {
         : "bottom-3 pb-[max(env(safe-area-inset-bottom),0px)]";
     const dockMenuOrderClass = dockPosition === 'top' ? 'order-1' : 'order-3';
     const dockContextOrderClass = 'order-2';
-    const dockSettingsOrderClass = dockPosition === 'top' ? 'order-3' : 'order-1';
     const minimapPositionClass = dockPosition === 'bottom' ? 'bottom-[8.25rem]' : 'bottom-4';
     const panelRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const segmentRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-md)]';
     const segmentButtonRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-sm)]';
-    // What the settings rows show: the preset's values, or the custom values when Custom is selected.
-    const shownWindowToggles = windowVisibility.preset === 'custom' ? windowVisibility.custom : PRESETS[windowVisibility.preset];
-    const windowRows = [
-        { key: 'background', label: 'Background', value: shownWindowToggles.background ? 'On' : 'Off', onToggle: () => editWindowToggles({ background: !shownWindowToggles.background }) },
-        { key: 'border', label: 'Border', value: shownWindowToggles.border ? 'On' : 'Off', onToggle: () => editWindowToggles({ border: !shownWindowToggles.border }) },
-        { key: 'title', label: 'Title', value: TRI_STATE_LABELS[shownWindowToggles.title], onToggle: () => editWindowToggles({ title: cycleTriState(shownWindowToggles.title) }) },
-        { key: 'bubbles', label: 'Bubbles', value: shownWindowToggles.bubbles ? 'On' : 'Off', onToggle: () => editWindowToggles({ bubbles: !shownWindowToggles.bubbles }) },
-        { key: 'inputBar', label: 'Input bar', value: TRI_STATE_LABELS[shownWindowToggles.inputBar], onToggle: () => editWindowToggles({ inputBar: cycleTriState(shownWindowToggles.inputBar) }) },
-    ];
     const links = useMemo(() => buildConnectorLinks(nodes, connections), [nodes, connections]);
     const linkKey = useMemo(() => (
         nodes.map((node) => `${node.id}|${node.parentId ?? ''}|${node.x}|${node.y}|${node.width}|${node.height}`).join(';')
@@ -1620,377 +1613,45 @@ export const InfiniteCanvas = () => {
             {/* Unified Dock UI */}
             <div data-ui-overlay className={clsx("pointer-events-none fixed left-0 right-0 z-[2000] flex flex-col items-center gap-2 px-3", dockContainerPositionClass)}>
                 {showCanvasSettings && (
-                    <div
-                        className={clsx(
-                            "pointer-events-auto relative z-[2200] border border-border/80 bg-card/95 text-foreground px-3.5 py-3 backdrop-blur-md shadow-lg",
-                            dockSettingsWidthClass,
-                            dockSettingsOrderClass,
-                            panelRadiusClass
-                        )}
-                    >
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Theme</div>
-                                <div className="text-[10px] opacity-70">Switch between dark and light mode.</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold sm:min-w-28 sm:self-auto transition-colors",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={toggleDarkMode}
-                                title="Toggle dark mode"
-                            >
-                                {isDarkMode ? <Moon size={13} className="text-primary" /> : <Sun size={13} className="text-amber-500" />}
-                                <span>{isDarkMode ? 'Dark' : 'Light'}</span>
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Effects</div>
-                                <div className="text-[10px] opacity-70">Shadows, grid and blur.</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold sm:min-w-28 sm:self-auto transition-colors",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setEffectsEnabled((prev) => !prev)}
-                                title="Toggle effects"
-                            >
-                                {effectsEnabled ? 'On' : 'Off'}
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Windows at rest</div>
-                                <div className="text-[10px] opacity-70">How chat, note and drawing windows look when not hovered. Hover always shows everything.</div>
-                            </div>
-                            <div
-                                role="radiogroup"
-                                aria-label="Windows at rest"
-                                className={clsx(
-                                    "flex items-center gap-1 border border-border bg-card p-1",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                            >
-                                {[...WINDOW_PRESETS, 'custom' as const].map((mode) => {
-                                    const selected = windowVisibility.preset === mode;
-                                    return (
-                                        <button
-                                            key={mode}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={selected}
-                                            className={clsx(
-                                                "inline-flex h-8 flex-1 items-center justify-center px-2 text-[11px] font-semibold",
-                                                sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                                selected ? "text-primary-foreground" : "text-foreground hover:bg-secondary"
-                                            )}
-                                            style={selected ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
-                                            onClick={() => (mode === 'custom' ? editWindowToggles({}) : applyWindowPreset(mode))}
-                                        >
-                                            {PRESET_LABELS[mode]}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                                {windowRows.map((row) => (
-                                    <button
-                                        key={row.key}
-                                        type="button"
-                                        className={clsx(
-                                            "inline-flex h-8 items-center justify-between gap-2 border border-border/80 bg-background/80 px-2.5 text-[11px] font-semibold text-foreground hover:bg-secondary",
-                                            sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                        )}
-                                        onClick={row.onToggle}
-                                        title={`Toggle ${row.label.toLowerCase()} at rest`}
-                                    >
-                                        <span className="opacity-80">{row.label}</span>
-                                        <span>{row.value}</span>
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Snap to Grid</div>
-                                <div className="text-[10px] opacity-70">Grid step: {gridResolution}px.</div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <button
-                                    className={clsx(
-                                    "inline-flex h-9 min-w-16 items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)]",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setSnapToGrid((prev) => !prev)}
-                                title="Toggle snapping"
-                                style={{ color: 'var(--foreground)' }}
-                            >
-                                {snapToGrid ? 'On' : 'Off'}
-                            </button>
-                                <input
-                                    type="number"
-                                    min={8}
-                                    max={120}
-                                    step={4}
-                                    value={gridResolution}
-                                    onChange={(e) => {
-                                        const next = Number(e.target.value);
-                                        if (!Number.isFinite(next)) return;
-                                        setGridResolution(Math.max(8, Math.min(120, Math.round(next / 4) * 4)));
-                                    }}
-                                    className={clsx(
-                                        "h-9 w-16 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2 text-[11px] font-semibold",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                    )}
-                                    style={{ color: 'var(--foreground)' }}
-                                />
-                            </div>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Edge Mode</div>
-                                <div className="text-[10px] opacity-70">Toggle wins first. Rounded uses the stored radius value below.</div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <label className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.08em] opacity-80">
-                                    <span>Radius</span>
-                                    <input
-                                        type="number"
-                                        min={0}
-                                        max={32}
-                                        step={1}
-                                        value={cornerRadius}
-                                        onChange={(e) => {
-                                            const next = Number(e.target.value);
-                                            if (!Number.isFinite(next)) return;
-                                            setCornerRadius(Math.max(0, Math.min(32, Math.round(next))));
-                                        }}
-                                        className={clsx(
-                                            "h-9 w-16 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2 text-[11px] font-semibold",
-                                            sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                        )}
-                                        style={{ color: 'var(--foreground)' }}
-                                    />
-                                </label>
-                                <button
-                                    className={clsx(
-                                        "inline-flex h-9 min-w-24 self-start items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                    )}
-                                    onClick={() => setSharpEdges((prev) => !prev)}
-                                    title="Toggle edge style"
-                                    style={{ color: 'var(--foreground)' }}
-                                >
-                                    {sharpEdges ? 'Sharp' : 'Rounded'}
-                                </button>
-                            </div>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Menu Position</div>
-                                <div className="text-[10px] opacity-70">Place the dock at the top or bottom.</div>
-                            </div>
-                            <div className={clsx(
-                                "flex h-10 items-center gap-1 border p-1",
-                                sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
-                                effectsEnabled
-                                    ? "border-border bg-card"
-                                    : "border-border bg-muted"
-                            )}>
-                                <button
-                                    className={clsx(
-                                        "inline-flex h-8 min-w-16 items-center justify-center px-3 text-[11px] font-semibold",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                        dockPosition === 'top'
-                                            ? "text-primary-foreground"
-                                            : "text-foreground hover:bg-secondary"
-                                    )}
-                                    onClick={() => setDockPosition('top')}
-                                    style={dockPosition === 'top' ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
-                                >
-                                    Top
-                                </button>
-                                <button
-                                    className={clsx(
-                                        "inline-flex h-8 min-w-16 items-center justify-center px-3 text-[11px] font-semibold",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                        dockPosition === 'bottom'
-                                            ? "text-primary-foreground"
-                                            : "text-foreground hover:bg-secondary"
-                                    )}
-                                    onClick={() => setDockPosition('bottom')}
-                                    style={dockPosition === 'bottom' ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
-                                >
-                                    Bottom
-                                </button>
-                            </div>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Minimap</div>
-                                <div className="text-[10px] opacity-70">Toggle the minimap overlay.</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setShowMinimap((prev) => !prev)}
-                                title="Toggle minimap"
-                                style={{ color: 'var(--foreground)' }}
-                            >
-                                <MapIcon size={13} />
-                                {showMinimap ? 'Shown' : 'Hidden'}
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Connection lines</div>
-                                <div className="text-[10px] opacity-70">Curves from parent to child windows. Hover only draws the hovered window&apos;s curves.</div>
-                            </div>
-                            <div
-                                role="radiogroup"
-                                aria-label="Connection lines"
-                                className={clsx(
-                                    "flex h-10 items-center gap-1 border p-1",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
-                                    "border-border bg-card"
-                                )}
-                            >
-                                {([['show', 'Show'], ['hover', 'Hover only'], ['hide', 'Hide']] as const).map(([mode, label]) => (
-                                    <button
-                                        key={mode}
-                                        type="button"
-                                        role="radio"
-                                        aria-checked={connectionLines === mode}
-                                        className={clsx(
-                                            "inline-flex h-8 min-w-16 items-center justify-center px-3 text-[11px] font-semibold",
-                                            sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
-                                            connectionLines === mode ? "text-primary-foreground" : "text-foreground hover:bg-secondary"
-                                        )}
-                                        style={connectionLines === mode ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
-                                        onClick={() => setConnectionLines(mode)}
-                                    >
-                                        {label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Button Labels</div>
-                                <div className="text-[10px] opacity-70">Show or hide text labels in the top dock buttons.</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setShowButtonLabels((prev) => !prev)}
-                                title="Toggle button labels"
-                                style={{ color: 'var(--foreground)' }}
-                            >
-                                {showButtonLabels ? 'Shown' : 'Hidden'}
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Animations</div>
-                                <div className="text-[10px] opacity-70">Controls chat entrance motion and AI activity effects.</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setAnimationsEnabled((prev) => !prev)}
-                                title="Toggle animations"
-                                style={{ color: 'var(--foreground)' }}
-                            >
-                                {animationsEnabled ? 'On' : 'Off'}
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Markdown</div>
-                                <div className="text-[10px] opacity-70">Render formatting and let the AI use Markdown</div>
-                            </div>
-                            <button
-                                className={clsx(
-                                    "inline-flex h-9 min-w-24 self-start items-center justify-center gap-1.5 border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-3 text-[11px] font-semibold hover:border-[color:var(--canvas-accent-70)] sm:min-w-28 sm:self-auto",
-                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                )}
-                                onClick={() => setMarkdownEnabled((prev) => !prev)}
-                                title="Toggle Markdown rendering and formatting"
-                                style={{ color: 'var(--foreground)' }}
-                            >
-                                {markdownEnabled ? 'On' : 'Off'}
-                            </button>
-                        </div>
-                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                            <div className="min-w-0">
-                                <div className="text-[12px] font-semibold">Colour</div>
-                                <div className="text-[10px] opacity-70">Accent, text, and background colors.</div>
-                            </div>
-                            <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
-                                <ColorSettingInput
-                                    label="Accent"
-                                    title="Accent color"
-                                    seed="accent"
-                                    value={resolvedSeeds.accent}
-                                    sharpEdges={sharpEdges}
-                                    onPreview={previewThemeSeed}
-                                    onCommit={commitThemeSeed}
-                                />
-                                <ColorSettingInput
-                                    label="Text"
-                                    title="Foreground / Text color"
-                                    seed="text"
-                                    value={resolvedSeeds.text}
-                                    sharpEdges={sharpEdges}
-                                    onPreview={previewThemeSeed}
-                                    onCommit={commitThemeSeed}
-                                />
-                                <ColorSettingInput
-                                    label="BG"
-                                    title="Background color"
-                                    seed="background"
-                                    value={resolvedSeeds.background}
-                                    sharpEdges={sharpEdges}
-                                    onPreview={previewThemeSeed}
-                                    onCommit={commitThemeSeed}
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setAccentColor(LIGHT_DEFAULTS.accent);
-                                        setTextColor(LIGHT_DEFAULTS.text);
-                                        setSurfaceColor(LIGHT_DEFAULTS.background);
-                                    }}
-                                    className={clsx(
-                                        "inline-flex h-9 items-center justify-center border border-border/80 bg-background/80 text-foreground hover:bg-secondary px-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition-colors",
-                                        sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
-                                    )}
-                                    title="Reset colours to the defaults for this mode"
-                                >
-                                    Reset colours
-                                </button>
-                                <div className="flex items-center gap-1" aria-label="Palette preview">
-                                    {['--background', '--card', '--foreground', '--primary', '--secondary', '--muted', '--border', '--destructive', '--success', '--warning', '--chart-2', '--chart-3', '--msg-memory-req-bg', '--msg-memory-res-bg'].map((name) => (
-                                        <span
-                                            key={name}
-                                            title={name}
-                                            className="h-4 w-4 shrink-0 border border-border/60"
-                                            style={{ backgroundColor: `var(${name})` }}
-                                        />
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <SettingsPanel
+                        sharpEdges={sharpEdges}
+                        onSharpEdgesChange={setSharpEdges}
+                        appearance={{
+                            isDarkMode,
+                            onToggleDarkMode: toggleDarkMode,
+                            colours: { accent: resolvedSeeds.accent, text: resolvedSeeds.text, background: resolvedSeeds.background },
+                            onPreviewColour: previewThemeSeed,
+                            onCommitColour: commitThemeSeed,
+                            onResetColours: resetColours,
+                            cornerRadius,
+                            onCornerRadiusChange: setCornerRadius,
+                        }}
+                        windows={{
+                            visibility: windowVisibility,
+                            onApplyPreset: applyWindowPreset,
+                            onEditToggles: editWindowToggles,
+                            effectsEnabled,
+                            onEffectsChange: setEffectsEnabled,
+                            animationsEnabled,
+                            onAnimationsChange: setAnimationsEnabled,
+                        }}
+                        canvas={{
+                            snapToGrid,
+                            onSnapToGridChange: setSnapToGrid,
+                            gridResolution,
+                            onGridResolutionChange: setGridResolution,
+                            showMinimap,
+                            onShowMinimapChange: setShowMinimap,
+                            connectionLines,
+                            onConnectionLinesChange: setConnectionLines,
+                            showButtonLabels,
+                            onShowButtonLabelsChange: setShowButtonLabels,
+                            dockPosition,
+                            onDockPositionChange: setDockPosition,
+                        }}
+                        chat={{ markdownEnabled, onMarkdownChange: setMarkdownEnabled }}
+                        onShowShortcuts={showShortcuts}
+                    />
                 )}
 
                 {/* Context Buffer: moved above control bar */}
@@ -2196,7 +1857,7 @@ export const InfiniteCanvas = () => {
                             <button
                                 className={dockButtonClass}
                                 onClick={() => {
-                                    alert('Shortcuts:\n1 = New Chat\n2 = New Note\n3 = New Drawing\nHold Space + Drag = Pan\nCtrl/Cmd + Wheel or Pinch = Zoom\nCtrl/Cmd + / - = Zoom in / out\nCtrl/Cmd + 0 = Reset zoom');
+                                    showShortcuts();
                                 }}
                                 title="Help & Shortcuts"
                                 style={{ color: 'var(--foreground)' }}
