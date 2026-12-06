@@ -13,7 +13,9 @@ interface DrawingNodeProps {
     relation?: NodeRelation;
     onHoverChange?: (hovered: boolean) => void;
     animationsEnabled?: boolean;
-    updatePos: (x: number, y: number) => void;
+    // Drag ticks move the window in the DOM only. onDragEnd commits the final position to state once.
+    onDragPreview: (x: number, y: number) => void;
+    onDragEnd: (x: number, y: number) => void;
     onDelete: () => void;
     onMouseDown: () => void;
     effectsEnabled?: boolean;
@@ -27,11 +29,12 @@ interface DrawingNodeProps {
 // Theme colour for canvas drawing. Canvas can't read var(), so the computed custom property is used.
 const readThemeVar = (el: HTMLElement, name: string) => getComputedStyle(el).getPropertyValue(name).trim();
 
-const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, updatePos, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
+const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, onDragPreview, onDragEnd, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+    const dragPosRef = useRef<{ x: number; y: number } | null>(null);
     const [isHovered, setIsHovered] = useState(false);
     const [hasFocusWithin, setHasFocusWithin] = useState(false);
     const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
@@ -132,10 +135,18 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                updatePos(e.clientX / zoom - dragStart.x, e.clientY / zoom - dragStart.y);
+                const pos = { x: e.clientX / zoom - dragStart.x, y: e.clientY / zoom - dragStart.y };
+                dragPosRef.current = pos;
+                onDragPreview(pos.x, pos.y);
             }
         };
-        const handlePointerUp = () => setIsDragging(false);
+        const handlePointerUp = () => {
+            setIsDragging(false);
+            // Commit once, at the final spot. Nothing is committed if the pointer never moved.
+            const pos = dragPosRef.current;
+            dragPosRef.current = null;
+            if (pos) onDragEnd(pos.x, pos.y);
+        };
 
         if (isDragging) {
             window.addEventListener('pointermove', handlePointerMove);
@@ -147,7 +158,7 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, updatePos, zoom]);
+    }, [isDragging, dragStart, onDragPreview, onDragEnd, zoom]);
 
     return (
         <div

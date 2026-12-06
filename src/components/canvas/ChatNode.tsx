@@ -36,7 +36,9 @@ interface ChatNodeProps {
     // Ancestors root-first, as id + title. Only present when the node has a parent that exists.
     ancestors?: { id: string; title: string }[];
     onPanToNode?: (id: string) => void;
-    updatePos: (x: number, y: number) => void;
+    // Drag ticks move the window in the DOM only. onDragEnd commits the final position to state once.
+    onDragPreview: (x: number, y: number) => void;
+    onDragEnd: (x: number, y: number) => void;
     updateMessages: (messages: Message[]) => void;
     updateTitle: (title: string) => void;
     updateSystemPrompt: (prompt: string) => void;
@@ -104,7 +106,8 @@ const ChatNodeComponent = ({
     onHoverChange,
     ancestors,
     onPanToNode,
-    updatePos,
+    onDragPreview,
+    onDragEnd,
     updateMessages,
     updateTitle,
     updateSystemPrompt,
@@ -157,6 +160,7 @@ const ChatNodeComponent = ({
     const [isDragging, setIsDragging] = useState(false);
     const [activePanel, setActivePanel] = useState<'chat' | 'system' | 'memory'>('chat');
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+    const dragPosRef = useRef<{ x: number; y: number } | null>(null);
     const [isHovered, setIsHovered] = useState(false);
     const [hasFocusWithin, setHasFocusWithin] = useState(false);
     const [attachedFiles, setAttachedFiles] = useState<{ data: string; mimeType: string; name: string }[]>(node.initialAttachments || []);
@@ -244,10 +248,18 @@ const ChatNodeComponent = ({
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                updatePos(e.clientX / zoom - dragStart.x, e.clientY / zoom - dragStart.y);
+                const pos = { x: e.clientX / zoom - dragStart.x, y: e.clientY / zoom - dragStart.y };
+                dragPosRef.current = pos;
+                onDragPreview(pos.x, pos.y);
             }
         };
-        const handlePointerUp = () => setIsDragging(false);
+        const handlePointerUp = () => {
+            setIsDragging(false);
+            // Commit once, at the final spot. Nothing is committed if the pointer never moved.
+            const pos = dragPosRef.current;
+            dragPosRef.current = null;
+            if (pos) onDragEnd(pos.x, pos.y);
+        };
 
         if (isDragging) {
             window.addEventListener('pointermove', handlePointerMove);
@@ -259,7 +271,7 @@ const ChatNodeComponent = ({
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, updatePos, zoom]);
+    }, [isDragging, dragStart, onDragPreview, onDragEnd, zoom]);
 
     const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;

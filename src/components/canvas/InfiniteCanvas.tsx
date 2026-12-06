@@ -206,48 +206,76 @@ function connectorPath(parent: ConnectorBox, child: ConnectorBox) {
     };
 }
 
+// 'all' draws every link ("Show"). 'hovered' draws only the hovered node's family ("Hover only").
+type ConnectorScope = 'all' | 'hovered';
+type ConnectionLinesMode = 'show' | 'hover' | 'hide';
+
+function parseConnectionLines(raw: string | null): ConnectionLinesMode {
+    return raw === 'show' || raw === 'hide' ? raw : 'hover';
+}
+
+function linksOfFamily(links: ConnectorLink[], id: string | null) {
+    if (id === null) return [];
+    return links.filter((link) => link.parent.id === id || link.child.id === id);
+}
+
+function buildConnectorPaths(links: ConnectorLink[]) {
+    return links.map((link) => ({ link, ...connectorPath(link.parent, link.child) }));
+}
+
 type ConnectorLayerProps = {
     links: ConnectorLink[];
     // Geometry and parent ids as one string. The memo compares this, so typing in a chat never re-renders the curves.
     linkKey: string;
     hoveredId: string | null;
     animate: boolean;
+    scope: ConnectorScope;
 };
 
 // Lives inside the transformed layer, so it pans and zooms with the nodes. Stroke is non-scaling, so width stays in screen pixels.
-const ConnectorLayerComponent = ({ links, hoveredId, animate }: ConnectorLayerProps) => (
-    <svg
-        aria-hidden="true"
-        className="absolute left-0 top-0"
-        width={1}
-        height={1}
-        style={{ overflow: 'visible', pointerEvents: 'none' }}
-    >
-        {links.map((link) => {
-            const { d, endX, endY } = connectorPath(link.parent, link.child);
-            const isRelated = hoveredId !== null && (link.parent.id === hoveredId || link.child.id === hoveredId);
-            const opacity = hoveredId === null ? 0.25 : isRelated ? 1 : 0.1;
-            const transition = animate ? 'stroke-opacity 150ms ease-out, fill-opacity 150ms ease-out, stroke-width 150ms ease-out' : undefined;
-            return (
-                <g key={link.id}>
-                    <path
-                        d={d}
-                        fill="none"
-                        strokeWidth={isRelated ? 2 : 1.5}
-                        vectorEffect="non-scaling-stroke"
-                        style={{ stroke: 'var(--primary)', strokeOpacity: opacity, transition }}
-                    />
-                    <circle cx={endX} cy={endY} r={3} style={{ fill: 'var(--primary)', fillOpacity: opacity, transition }} />
-                </g>
-            );
-        })}
-    </svg>
-);
+// Path strings are memoised on the link geometry. Hover only changes stroke and opacity, so it never recomputes them.
+const ConnectorLayerComponent = ({ links, hoveredId, animate, scope }: ConnectorLayerProps) => {
+    const allPaths = useMemo(() => (scope === 'all' ? buildConnectorPaths(links) : []), [links, scope]);
+    const familyPaths = useMemo(
+        () => (scope === 'hovered' ? buildConnectorPaths(linksOfFamily(links, hoveredId)) : []),
+        [links, hoveredId, scope]
+    );
+    const drawn = scope === 'all' ? allPaths : familyPaths;
+    return (
+        <svg
+            aria-hidden="true"
+            className="absolute left-0 top-0"
+            width={1}
+            height={1}
+            style={{ overflow: 'visible', pointerEvents: 'none' }}
+        >
+            {drawn.map(({ link, d, endX, endY }) => {
+                const isRelated = hoveredId !== null && (link.parent.id === hoveredId || link.child.id === hoveredId);
+                const opacity = hoveredId === null ? 0.25 : isRelated ? 1 : 0.1;
+                const transition = animate ? 'stroke-opacity 150ms ease-out, fill-opacity 150ms ease-out, stroke-width 150ms ease-out' : undefined;
+                return (
+                    // data-link-* let the drag preview find and move these curves without a React render.
+                    <g key={link.id} data-link-parent={link.parent.id} data-link-child={link.child.id}>
+                        <path
+                            d={d}
+                            fill="none"
+                            strokeWidth={isRelated ? 2 : 1.5}
+                            vectorEffect="non-scaling-stroke"
+                            style={{ stroke: 'var(--primary)', strokeOpacity: opacity, transition }}
+                        />
+                        <circle cx={endX} cy={endY} r={3} style={{ fill: 'var(--primary)', fillOpacity: opacity, transition }} />
+                    </g>
+                );
+            })}
+        </svg>
+    );
+};
 
 const ConnectorLayer = React.memo(ConnectorLayerComponent, (prev, next) => (
     prev.linkKey === next.linkKey &&
     prev.hoveredId === next.hoveredId &&
-    prev.animate === next.animate
+    prev.animate === next.animate &&
+    prev.scope === next.scope
 ));
 
 export const InfiniteCanvas = () => {
@@ -293,6 +321,7 @@ export const InfiniteCanvas = () => {
     const [isSpacePanning, setIsSpacePanning] = useState(false);
     const [dockPosition, setDockPosition] = useState<'top' | 'bottom'>('top');
     const [showMinimap, setShowMinimap] = useState(true);
+    const [connectionLines, setConnectionLines] = useState<ConnectionLinesMode>('hover');
     const [showButtonLabels, setShowButtonLabels] = useState(true);
     const [animationsEnabled, setAnimationsEnabled] = useState(true);
     const [markdownEnabled, setMarkdownEnabled] = useState(true);
@@ -404,6 +433,7 @@ export const InfiniteCanvas = () => {
         const storedMarkdownEnabled = window.localStorage.getItem('canvas-markdown');
         const nextMarkdownEnabled = storedMarkdownEnabled === 'off' ? false : true;
         const nextWindowVisibility = parseGlobalVisibility(window.localStorage.getItem(WINDOW_VISIBILITY_STORAGE_KEY));
+        const nextConnectionLines = parseConnectionLines(window.localStorage.getItem('canvas-connection-lines'));
 
         const raf = requestAnimationFrame(() => {
             setEffectsEnabled(nextEffectsEnabled);
@@ -423,6 +453,7 @@ export const InfiniteCanvas = () => {
             }
             setDockPosition(nextDockPosition);
             setShowMinimap(nextShowMinimap);
+            setConnectionLines(nextConnectionLines);
             setShowButtonLabels(nextShowButtonLabels);
             setAnimationsEnabled(nextAnimationsEnabled);
             setMarkdownEnabled(nextMarkdownEnabled);
@@ -446,13 +477,14 @@ export const InfiniteCanvas = () => {
             window.localStorage.setItem('canvas-theme', isDarkMode ? 'dark' : 'light');
             window.localStorage.setItem('canvas-dock-position', dockPosition);
             window.localStorage.setItem('canvas-show-minimap', showMinimap ? 'on' : 'off');
+            window.localStorage.setItem('canvas-connection-lines', connectionLines);
             window.localStorage.setItem('canvas-show-button-labels', showButtonLabels ? 'on' : 'off');
             window.localStorage.setItem('canvas-animations-enabled', animationsEnabled ? 'on' : 'off');
             window.localStorage.setItem('canvas-markdown', markdownEnabled ? 'on' : 'off');
             window.localStorage.setItem(WINDOW_VISIBILITY_STORAGE_KEY, JSON.stringify(windowVisibility));
         }, 300);
         return () => clearTimeout(timer);
-    }, [preferencesLoaded, effectsEnabled, windowVisibility, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, showButtonLabels, animationsEnabled, markdownEnabled, isDarkMode]);
+    }, [preferencesLoaded, effectsEnabled, windowVisibility, snapToGrid, gridResolution, sharpEdges, cornerRadius, accentColor, surfaceColor, textColor, dockPosition, showMinimap, connectionLines, showButtonLabels, animationsEnabled, markdownEnabled, isDarkMode]);
 
     useEffect(() => {
         if (!preferencesLoaded) return;
@@ -1011,16 +1043,90 @@ export const InfiniteCanvas = () => {
         };
     }, []);
 
+    const snapValue = useCallback((value: number) => (
+        snapToGrid ? Math.round(value / gridResolution) * gridResolution : value
+    ), [gridResolution, snapToGrid]);
+
     const updateNodePos = useCallback((id: string, x: number, y: number) => {
         markLocalEdit();
-        const nextX = snapToGrid ? Math.round(x / gridResolution) * gridResolution : x;
-        const nextY = snapToGrid ? Math.round(y / gridResolution) * gridResolution : y;
+        const nextX = snapValue(x);
+        const nextY = snapValue(y);
         setNodes((prev) => prev.map((n) => {
             if (n.id !== id) return n;
             const clamped = clampNodePosition(nextX, nextY, n.width, n.height);
             return { ...n, x: clamped.x, y: clamped.y };
         }));
-    }, [clampNodePosition, gridResolution, markLocalEdit, snapToGrid]);
+    }, [clampNodePosition, markLocalEdit, snapValue]);
+
+    // Drag ticks never touch React state. The dragged window, its curves and its minimap dot are moved in the DOM,
+    // at most once per frame. The position is committed to state once, on pointer up.
+    const dragPreviewRef = useRef<{ id: string; x: number; y: number } | null>(null);
+    const dragFrameRef = useRef<number | null>(null);
+
+    const resolveDragPosition = useCallback((id: string, x: number, y: number) => {
+        const node = nodesRef.current.find((entry) => entry.id === id);
+        if (!node) return null;
+        return clampNodePosition(snapValue(x), snapValue(y), node.width, node.height);
+    }, [clampNodePosition, snapValue]);
+
+    const paintDragPreview = useCallback((id: string, x: number, y: number) => {
+        const root = canvasRef.current;
+        const node = nodesRef.current.find((entry) => entry.id === id);
+        if (!root || !node) return;
+        const box: ConnectorBox = { id, x, y, width: node.width, height: node.height };
+        const boxOf = (nodeId: string): ConnectorBox | undefined => {
+            if (nodeId === id) return box;
+            const other = nodesRef.current.find((entry) => entry.id === nodeId);
+            return other ? toConnectorBox(other) : undefined;
+        };
+
+        const el = root.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
+        if (el) {
+            el.style.left = `${x}px`;
+            el.style.top = `${y}px`;
+        }
+        root.querySelectorAll<SVGGElement>(`g[data-link-parent="${CSS.escape(id)}"], g[data-link-child="${CSS.escape(id)}"]`).forEach((group) => {
+            const parent = boxOf(group.dataset.linkParent ?? '');
+            const child = boxOf(group.dataset.linkChild ?? '');
+            if (!parent || !child) return;
+            const { d, endX, endY } = connectorPath(parent, child);
+            group.querySelector('path')?.setAttribute('d', d);
+            const end = group.querySelector('circle');
+            if (end) {
+                end.setAttribute('cx', String(endX));
+                end.setAttribute('cy', String(endY));
+            }
+        });
+        const dot = root.querySelector<HTMLElement>(`[data-minimap-node="${CSS.escape(id)}"]`);
+        if (dot) {
+            dot.style.left = `${((x - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`;
+            dot.style.top = `${((y - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`;
+        }
+    }, []);
+
+    const previewNodePosition = useCallback((id: string, x: number, y: number) => {
+        const next = resolveDragPosition(id, x, y);
+        if (!next) return;
+        dragPreviewRef.current = { id, x: next.x, y: next.y };
+        if (dragFrameRef.current !== null) return;
+        dragFrameRef.current = requestAnimationFrame(() => {
+            dragFrameRef.current = null;
+            const preview = dragPreviewRef.current;
+            if (preview) paintDragPreview(preview.id, preview.x, preview.y);
+        });
+    }, [paintDragPreview, resolveDragPosition]);
+
+    const commitNodePosition = useCallback((id: string, x: number, y: number) => {
+        if (dragFrameRef.current !== null) {
+            cancelAnimationFrame(dragFrameRef.current);
+            dragFrameRef.current = null;
+        }
+        dragPreviewRef.current = null;
+        // Paint the final spot now. React only writes the DOM when a prop changes, so a drag that ends where it started would otherwise keep a stale spot.
+        const next = resolveDragPosition(id, x, y);
+        if (next) paintDragPreview(id, next.x, next.y);
+        updateNodePos(id, x, y);
+    }, [paintDragPreview, resolveDragPosition, updateNodePos]);
 
     const bringToFront = useCallback((id: string) => {
         setNodes(prev => {
@@ -1346,7 +1452,8 @@ export const InfiniteCanvas = () => {
                         node={node}
                         relation={relationById?.get(node.id)}
                         onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        updatePos={(x, y) => updateNodePos(node.id, x, y)}
+                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
+                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
                         updateMessages={(msgs) => updateNodeMessages(node.id, msgs)}
                         updateTitle={(title) => updateNodeTitle(node.id, title)}
                         updateSystemPrompt={(prompt) => updateNodeSystemPrompt(node.id, prompt)}
@@ -1375,7 +1482,8 @@ export const InfiniteCanvas = () => {
                         node={node}
                         relation={relationById?.get(node.id)}
                         onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        updatePos={(x, y) => updateNodePos(node.id, x, y)}
+                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
+                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
                         updateContent={(content) => updateNodeContent(node.id, content)}
                         onDelete={() => deleteNode(node.id)}
                         effectsEnabled={effectsEnabled}
@@ -1396,7 +1504,8 @@ export const InfiniteCanvas = () => {
                         node={node}
                         relation={relationById?.get(node.id)}
                         onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        updatePos={(x, y) => updateNodePos(node.id, x, y)}
+                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
+                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
                         onDelete={() => deleteNode(node.id)}
                         effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
@@ -1431,7 +1540,8 @@ export const InfiniteCanvas = () => {
         updateNodeSystemPrompt,
         updateNodeTitle,
         updateNodeMessages,
-        updateNodePos,
+        commitNodePosition,
+        previewNodePosition,
         updateNodeVisibility,
         windowVisibility,
         zoom
@@ -1441,6 +1551,7 @@ export const InfiniteCanvas = () => {
         nodes.map((node) => (
             <div
                 key={node.id}
+                data-minimap-node={node.id}
                 className={clsx("absolute border border-foreground/30", sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-min)]")}
                 style={{
                     left: `${((node.x - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`,
@@ -1734,6 +1845,39 @@ export const InfiniteCanvas = () => {
                                 <MapIcon size={13} />
                                 {showMinimap ? 'Shown' : 'Hidden'}
                             </button>
+                        </div>
+                        <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                            <div className="min-w-0">
+                                <div className="text-[12px] font-semibold">Connection lines</div>
+                                <div className="text-[10px] opacity-70">Curves from parent to child windows. Hover only draws the hovered window&apos;s curves.</div>
+                            </div>
+                            <div
+                                role="radiogroup"
+                                aria-label="Connection lines"
+                                className={clsx(
+                                    "flex h-10 items-center gap-1 border p-1",
+                                    sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]",
+                                    "border-border bg-card"
+                                )}
+                            >
+                                {([['show', 'Show'], ['hover', 'Hover only'], ['hide', 'Hide']] as const).map(([mode, label]) => (
+                                    <button
+                                        key={mode}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={connectionLines === mode}
+                                        className={clsx(
+                                            "inline-flex h-8 min-w-16 items-center justify-center px-3 text-[11px] font-semibold",
+                                            sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]",
+                                            connectionLines === mode ? "text-primary-foreground" : "text-foreground hover:bg-secondary"
+                                        )}
+                                        style={connectionLines === mode ? { backgroundColor: 'var(--primary)' } : { color: 'var(--foreground)' }}
+                                        onClick={() => setConnectionLines(mode)}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
                         <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                             <div className="min-w-0">
@@ -2186,7 +2330,15 @@ export const InfiniteCanvas = () => {
                     transition: isPanAnimating ? 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)' : undefined,
                 }}
             >
-                <ConnectorLayer links={links} linkKey={linkKey} hoveredId={activeHoverId} animate={animationsEnabled} />
+                {connectionLines !== 'hide' && (
+                    <ConnectorLayer
+                        links={links}
+                        linkKey={linkKey}
+                        hoveredId={activeHoverId}
+                        animate={animationsEnabled}
+                        scope={connectionLines === 'show' ? 'all' : 'hovered'}
+                    />
+                )}
                 {renderedNodes}
             </div>
             <a
