@@ -44,14 +44,25 @@ You can only answer from the offloaded memory blocks provided to you.
 Be concise and retrieval-focused.
 If the answer is not present in memory, say exactly: NOT_FOUND`;
 
+// Formatting guidance from the global Markdown toggle. Sent as the `markdown` flag and
+// spliced in before any protocol suffix below, so the ((...)) control lines still come last.
+const FORMAT_PLAIN_TEXT_SUFFIX = `
+
+Formatting: reply in plain text only. Do not use Markdown syntax (no #, *, _, backticks, tables, or bullet markers); use plain sentences and simple line breaks, and write lists as numbered lines like '1) '. The ((...)) control lines described below are the only exception and must be emitted exactly as specified.`;
+
+const FORMAT_MARKDOWN_SUFFIX = `
+
+Formatting: you may use GitHub-flavored Markdown (headings, lists, code blocks, tables) where it helps readability. For math use $...$ inline and $$...$$ for display; do not use \\( \\) or \\[ \\].`;
+
 const PROMPT_MODE_SUFFIXES: Record<string, string> = {
     'router-spawn': ROUTER_SPAWN_SUFFIX,
     'spawn-only': SPAWN_ONLY_SUFFIX,
     'post-memory': POST_MEMORY_SUFFIX,
 };
 
-function applyPromptMode(parsed: { messages?: Array<{ role: string; content: unknown }>; promptMode?: string }) {
-    const { promptMode, ...rest } = parsed;
+function applyPromptMode(parsed: { messages?: Array<{ role: string; content: unknown }>; promptMode?: string; markdown?: boolean }) {
+    // `markdown` is a client flag only; never forward it to the provider.
+    const { promptMode, markdown, ...rest } = parsed;
     const messages = Array.isArray(rest.messages) ? rest.messages : [];
     const systemMessage = messages.find(m => m.role === 'system');
 
@@ -61,8 +72,17 @@ function applyPromptMode(parsed: { messages?: Array<{ role: string; content: unk
         } else {
             messages.unshift({ role: 'system', content: MEMORY_SUBAGENT_PROMPT });
         }
-    } else if (promptMode && PROMPT_MODE_SUFFIXES[promptMode]) {
-        const suffix = PROMPT_MODE_SUFFIXES[promptMode];
+    } else {
+        const formatSuffix = markdown === false
+            ? FORMAT_PLAIN_TEXT_SUFFIX
+            : markdown === true
+                ? FORMAT_MARKDOWN_SUFFIX
+                : '';
+        const modeSuffix = promptMode && PROMPT_MODE_SUFFIXES[promptMode] ? PROMPT_MODE_SUFFIXES[promptMode] : '';
+        const suffix = formatSuffix + modeSuffix;
+        if (!suffix) {
+            return { ...rest, messages };
+        }
         if (systemMessage && typeof systemMessage.content === 'string') {
             systemMessage.content += suffix;
         } else if (systemMessage) {

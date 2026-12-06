@@ -1,19 +1,41 @@
 
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Image from 'next/image';
-import { Node, Message, MemoryEntry } from '@/types';
+import { Node, Message, MemoryEntry, NodeRelation } from '@/types';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { streamGeminiResponse, PromptMode } from '@/lib/llm';
+import { streamChatResponse, PromptMode } from '@/lib/llm';
+import { MarkdownMessage } from '@/components/canvas/MarkdownMessage';
 import { v4 as uuidv4 } from 'uuid';
-import { Send, Plus, X, GripVertical, Paperclip, Settings, Droplets, GitBranchPlus, Trash2, ChevronUp, ChevronDown, Brain, Scissors, PencilLine, Archive, LoaderCircle, Sparkles } from 'lucide-react';
+import { Send, Plus, X, GripVertical, Paperclip, Settings, Contrast, GitBranchPlus, Trash2, ChevronUp, ChevronDown, Brain, Scissors, PencilLine, Archive, LoaderCircle, Sparkles } from 'lucide-react';
 import { clsx } from 'clsx';
+import {
+    DEFAULT_GLOBAL_VISIBILITY,
+    chromeClasses,
+    describeVisibilityOverride,
+    resolveVisibility,
+    type GlobalVisibility,
+} from '@/lib/visibility';
+
+// Protocol lines the orchestrator emits instead of a normal reply (see /api/llm prompt modes).
+const MEMORY_REQUEST_PATTERN = /^\s*\(\(ask_memory:\s*([\s\S]+?)\s*\)\)\s*$/i;
+const SPAWN_CHATS_PATTERN = /^\s*\(\(spawn_chats:\s*([\s\S]+?)\s*\)\)\s*$/i;
+
+// Joined key so the memo comparator can compare breadcrumb entries by value.
+const breadcrumbKey = (list?: { id: string; title: string }[]) => (
+    list ? list.map((entry) => `${entry.id}\u0001${entry.title}`).join('\u0002') : ''
+);
 
 interface ChatNodeProps {
     node: Node;
+    relation?: NodeRelation;
+    onHoverChange?: (hovered: boolean) => void;
+    // Ancestors root-first, as id + title. Only present when the node has a parent that exists.
+    ancestors?: { id: string; title: string }[];
+    onPanToNode?: (id: string) => void;
     updatePos: (x: number, y: number) => void;
     updateMessages: (messages: Message[]) => void;
     updateTitle: (title: string) => void;
@@ -24,15 +46,64 @@ interface ChatNodeProps {
     onAddToContext: (text: string, nodeId: string) => void;
     onBranchFromMessage: (messageIndex: number) => void;
     onSpawnChats: (specs: { title?: string; prompt: string }[]) => void;
-    setGlobalSelection: (selection: { text: string; x: number; y: number } | null) => void;
-    isBeautifulUI?: boolean;
+    effectsEnabled?: boolean;
     sharpEdges?: boolean;
-    accentColor?: string;
     animationsEnabled?: boolean;
+    markdownEnabled?: boolean;
+    zoom?: number;
+    windowVisibility?: GlobalVisibility;
+    onCycleVisibility: () => void;
+}
+
+// Root › … › parent › (the current title follows in the header). With more than 3 levels the middle is shown as …
+function BreadcrumbTrail({ ancestors, className, onPanToNode }: {
+    ancestors: { id: string; title: string }[];
+    className: string;
+    onPanToNode?: (id: string) => void;
+}) {
+    const shown: ({ id: string; title: string } | null)[] = ancestors.length >= 3
+        ? [ancestors[0], null, ancestors[ancestors.length - 1]]
+        : ancestors;
+    return (
+        <nav
+            aria-label="Parent windows"
+            data-no-drag
+            className={clsx("flex min-w-0 shrink items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] font-medium", className)}
+        >
+            {shown.map((entry, index) => (
+                entry === null ? (
+                    <React.Fragment key={`gap-${index}`}>
+                        <span className="shrink-0">…</span>
+                        <span className="shrink-0">›</span>
+                    </React.Fragment>
+                ) : (
+                    <React.Fragment key={entry.id}>
+                        <button
+                            type="button"
+                            data-no-drag
+                            title={entry.title}
+                            className="max-w-[7rem] truncate bg-transparent p-0 cursor-pointer [font:inherit] text-[color:inherit] hover:text-[color:var(--node-accent)]"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onPanToNode?.(entry.id);
+                            }}
+                        >
+                            {entry.title}
+                        </button>
+                        <span className="shrink-0">›</span>
+                    </React.Fragment>
+                )
+            ))}
+        </nav>
+    );
 }
 
 const ChatNodeComponent = ({
     node,
+    relation,
+    onHoverChange,
+    ancestors,
+    onPanToNode,
     updatePos,
     updateMessages,
     updateTitle,
@@ -43,37 +114,26 @@ const ChatNodeComponent = ({
     onAddToContext,
     onBranchFromMessage,
     onSpawnChats,
-    setGlobalSelection,
-    isBeautifulUI = false,
+    effectsEnabled = false,
     sharpEdges = false,
-    accentColor = '#0f766e',
     animationsEnabled = true,
+    markdownEnabled = true,
+    zoom = 1,
+    windowVisibility = DEFAULT_GLOBAL_VISIBILITY,
+    onCycleVisibility,
 }: ChatNodeProps) => {
-    const MEMORY_REQUEST_PATTERN = /^\s*\(\(ask_memory:\s*([\s\S]+?)\s*\)\)\s*$/i;
-    const SPAWN_CHATS_PATTERN = /^\s*\(\(spawn_chats:\s*([\s\S]+?)\s*\)\)\s*$/i;
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const headerButtonRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-xs)]';
     const controlRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-sm)]';
+    // User text stays plain (line breaks preserved). Model replies, compressed and memory-response messages render Markdown when enabled.
+    const shouldRenderMarkdown = (msg: Message) => markdownEnabled && msg.role !== 'user' && msg.kind !== 'memory-request';
 
-    const cssVars = {
-        '--node-accent': accentColor,
-        '--node-accent-15': `${accentColor}26`,
-        '--node-accent-70': `${accentColor}b3`,
-        '--node-accent-dark': accentColor, // optionally darken
-    } as React.CSSProperties;
-    const accentTextColor = React.useMemo(() => {
-        const hex = accentColor.replace('#', '');
-        if (hex.length !== 6) return '#f8fffd';
-        const r = Number.parseInt(hex.slice(0, 2), 16);
-        const g = Number.parseInt(hex.slice(2, 4), 16);
-        const b = Number.parseInt(hex.slice(4, 6), 16);
-        if ([r, g, b].some(Number.isNaN)) return '#f8fffd';
-        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        return luminance > 150 ? '#1b2b33' : '#f8fffd';
-    }, [accentColor]);
 
     const [input, setInput] = useState(node.initialPrompt || '');
+    // Only autofocus freshly created chats; restored chats grabbing focus on load
+    // would force full chrome (focus-within) and defeat the at-rest visibility mode.
+    const [shouldAutoFocus] = useState(() => Date.now() - (node.createdAt ?? 0) < 2000);
 
     // Sync input with initialPrompt when it arrives (since it's set via setTimeout)
     useEffect(() => {
@@ -82,17 +142,23 @@ const ChatNodeComponent = ({
             setInput(initialPrompt);
             setTimeout(() => {
                 if (inputRef.current) {
-                    inputRef.current.focus();
+                    if (shouldAutoFocus && !node.autoSend) inputRef.current.focus({ preventScroll: true });
                     const end = initialPrompt.length;
                     inputRef.current.setSelectionRange(end, end);
                 }
             }, 10);
         }
-    }, [input, node.initialPrompt, node.messages.length]);
+    }, [input, node.initialPrompt, node.messages.length, node.autoSend, shouldAutoFocus]);
+
+    // Focus a freshly created chat without scrolling the canvas. Spawned chats (autoSend) never take focus.
+    useEffect(() => {
+        if (shouldAutoFocus && !node.autoSend) inputRef.current?.focus({ preventScroll: true });
+    }, [shouldAutoFocus, node.autoSend]);
     const [isDragging, setIsDragging] = useState(false);
     const [activePanel, setActivePanel] = useState<'chat' | 'system' | 'memory'>('chat');
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
     const [isHovered, setIsHovered] = useState(false);
+    const [hasFocusWithin, setHasFocusWithin] = useState(false);
     const [attachedFiles, setAttachedFiles] = useState<{ data: string; mimeType: string; name: string }[]>(node.initialAttachments || []);
 
     useEffect(() => {
@@ -103,7 +169,10 @@ const ChatNodeComponent = ({
     const [systemPrompt, setSystemPrompt] = useState(node.systemPrompt || 'You are a helpful AI assistant. Do not reveal the internal workings to the user.');
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [title, setTitle] = useState(node.title || '');
-    const [bubbleTransparencyMode, setBubbleTransparencyMode] = useState<'auto' | 'solid'>('solid');
+    // Follow external title updates (e.g. spawned chats patched after mount) unless the user is editing.
+    useEffect(() => {
+        if (!isEditingTitle) setTitle(node.title || '');
+    }, [node.title, isEditingTitle]);
     const [contextFeedback, setContextFeedback] = useState<string | null>(null);
     const [messageMenu, setMessageMenu] = useState<{ index: number; x: number; y: number } | null>(null);
     const [editingMessageIndex, setEditingMessageIndex] = useState<number | null>(null);
@@ -123,11 +192,18 @@ const ChatNodeComponent = ({
     const messageMenuRef = useRef<HTMLDivElement>(null);
 
     const messagesViewportRef = useRef<HTMLDivElement>(null);
-    const showChrome = isHovered || isDragging || isEditingTitle;
-    const isActive = showChrome || input || attachedFiles.length > 0 || isSending;
-    const dimBubbles = bubbleTransparencyMode === 'auto' && !showChrome;
+    // Hover, focus-within, drag, title editing and sending show full chrome in every mode.
+    const showChrome = isHovered || hasFocusWithin || isDragging || isEditingTitle || isSending;
+    const hasDraft = input.length > 0 || attachedFiles.length > 0;
+    const restVisibility = resolveVisibility(windowVisibility, node.visibility);
+    // A draft keeps the input bar visible at rest so typed text is never hidden.
+    const chrome = chromeClasses(
+        hasDraft ? { ...restVisibility, inputBar: 'on' } : restVisibility,
+        showChrome,
+        effectsEnabled,
+    );
     const hasInitialImageContext = Boolean(node.initialAttachments?.some((file) => file.mimeType.startsWith('image/')));
-    const memoryEntries = node.memoryEntries ?? [];
+    const memoryEntries = useMemo(() => node.memoryEntries ?? [], [node.memoryEntries]);
     const activeStatusLabel = memoryWorkflow?.detail ?? assistantActivity;
 
     useEffect(() => {
@@ -159,7 +235,8 @@ const ChatNodeComponent = ({
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
             setIsDragging(true);
-            setDragStart({ x: e.clientX - node.x, y: e.clientY - node.y });
+            // Pointer positions are divided by zoom so drag deltas are in world units (the viewport offset cancels out).
+            setDragStart({ x: e.clientX / zoom - node.x, y: e.clientY / zoom - node.y });
             e.stopPropagation();
         }
     };
@@ -167,7 +244,7 @@ const ChatNodeComponent = ({
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                updatePos(e.clientX - dragStart.x, e.clientY - dragStart.y);
+                updatePos(e.clientX / zoom - dragStart.x, e.clientY / zoom - dragStart.y);
             }
         };
         const handlePointerUp = () => setIsDragging(false);
@@ -182,7 +259,7 @@ const ChatNodeComponent = ({
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, updatePos]);
+    }, [isDragging, dragStart, updatePos, zoom]);
 
     const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;
@@ -202,13 +279,14 @@ const ChatNodeComponent = ({
 
     const collectStreamText = useCallback(async (
         prompt: string,
-        history: { role: 'user' | 'assistant' | 'model'; text: string }[] = [],
+        history: { role: 'user' | 'assistant'; text: string }[] = [],
         files: { data: string; mimeType: string }[] = [],
         promptOverride?: string,
-        promptMode?: PromptMode
+        promptMode?: PromptMode,
+        markdown?: boolean
     ) => {
         let text = '';
-        const stream = streamGeminiResponse(prompt, history, files, promptOverride ?? systemPrompt, promptMode);
+        const stream = streamChatResponse(prompt, history, files, promptOverride ?? systemPrompt, promptMode, markdown);
         for await (const chunk of stream) {
             text += chunk;
         }
@@ -313,7 +391,9 @@ const ChatNodeComponent = ({
                 `Compress the following message for future context retention. Keep the most important facts, constraints, filenames, decisions, and unresolved questions. Return only the compressed text.\n\nMessage:\n${targetMessage.text}`,
                 [],
                 [],
-                'You are a terse memory compressor. Produce a compact but information-dense summary without commentary.'
+                'You are a terse memory compressor. Produce a compact but information-dense summary without commentary.',
+                undefined,
+                false
             );
             updateMessages(node.messages.map((message, messageIndex) => (
                 messageIndex === index
@@ -388,7 +468,8 @@ const ChatNodeComponent = ({
                     history,
                     filesToSend,
                     systemPrompt,
-                    'router-spawn'
+                    'router-spawn',
+                    markdownEnabled
                 );
             } else if (!hasMemory) {
                 orchestratorResponse = await collectStreamText(
@@ -396,7 +477,8 @@ const ChatNodeComponent = ({
                     history,
                     filesToSend,
                     systemPrompt,
-                    'spawn-only'
+                    'spawn-only',
+                    markdownEnabled
                 );
             }
 
@@ -449,12 +531,13 @@ const ChatNodeComponent = ({
                         text: `Memory subagent: ${memoryAnswer.trim() || 'NOT_FOUND'}`,
                     }
                 ];
-                const finalStream = streamGeminiResponse(
+                const finalStream = streamChatResponse(
                     text,
                     finalHistory,
                     filesToSend,
                     systemPrompt,
-                    'post-memory'
+                    'post-memory',
+                    markdownEnabled
                 );
                 for await (const chunk of finalStream) {
                     if (assistantText.length === 0) {
@@ -482,7 +565,7 @@ const ChatNodeComponent = ({
                 }
             }
         } catch (error) {
-            console.error('Gemini error:', error);
+            console.error('Chat error:', error);
             setAssistantActivity(null);
             setMemoryWorkflow({
                 phase: 'error',
@@ -496,7 +579,7 @@ const ChatNodeComponent = ({
             setAssistantActivity(null);
             setIsSending(false);
         }
-    }, [MEMORY_REQUEST_PATTERN, SPAWN_CHATS_PATTERN, attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, memoryEntries.length, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
+    }, [attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, markdownEnabled, memoryEntries.length, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
 
     useEffect(() => {
         if (node.autoSend && node.initialPrompt && node.messages.length === 0) {
@@ -552,10 +635,13 @@ const ChatNodeComponent = ({
         const menuWidth = 196;
         const menuHeight = 292;
         const padding = 12;
-        const localX = clientX - shellRect.left;
-        const localY = clientY - shellRect.top;
-        const nextX = Math.min(localX + 8, shellRect.width - menuWidth - padding);
-        const nextY = Math.min(localY + 8, shellRect.height - menuHeight - padding);
+        // The menu is positioned in the node's unscaled local space, so convert screen pixels back by zoom.
+        const localWidth = shellRect.width / zoom;
+        const localHeight = shellRect.height / zoom;
+        const localX = (clientX - shellRect.left) / zoom;
+        const localY = (clientY - shellRect.top) / zoom;
+        const nextX = Math.min(localX + 8, localWidth - menuWidth - padding);
+        const nextY = Math.min(localY + 8, localHeight - menuHeight - padding);
         setMessageMenu({ index, x: Math.max(padding, nextX), y: Math.max(padding, nextY) });
     };
 
@@ -574,11 +660,12 @@ const ChatNodeComponent = ({
                 width: node.width,
                 height: node.height,
                 zIndex: isDragging ? 100 : 10,
-                opacity: isNodeEntered ? 1 : 0,
+                opacity: isNodeEntered ? (relation === 'dimmed' ? 0.55 : 1) : 0,
                 transform: isNodeEntered ? 'scale(1)' : 'scale(0.92)',
-                transition: animationsEnabled ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out' : undefined,
+                transition: animationsEnabled ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out' : undefined,
                 transformOrigin: '50% 50%',
-                ...cssVars,
+                outline: relation === 'related' ? '2px solid var(--node-accent)' : undefined,
+                outlineOffset: relation === 'related' ? 3 : undefined,
             }}
             onMouseEnter={() => {
                 setIsHovered(true);
@@ -586,29 +673,38 @@ const ChatNodeComponent = ({
             onMouseLeave={() => {
                 setIsHovered(false);
             }}
+            onPointerEnter={() => onHoverChange?.(true)}
+            onPointerLeave={() => onHoverChange?.(false)}
+            onFocus={() => setHasFocusWithin(true)}
+            onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
+            }}
             onPointerDown={handlePointerDown}
         >
             <Card
                 className={clsx(
                     "flex relative z-10 h-full flex-col overflow-hidden border",
                     shellRadiusClass,
-                    showChrome
-                        ? isBeautifulUI
-                            ? "border-border bg-card shadow-lg"
-                            : "border-border bg-card"
-                        : "border-transparent bg-transparent"
+                    chrome.shell
                 )}
                 style={{ padding: 0, gap: 0 }}
             >
                 <div
                     className={clsx(
-                        "drag-handle select-none flex h-9 shrink-0 cursor-grab items-center justify-between border-b border-border/60 bg-secondary/40 px-3 active:cursor-grabbing",
-                        showChrome ? "opacity-100" : "opacity-0"
+                        "drag-handle select-none flex h-9 shrink-0 cursor-grab items-center justify-between px-3 active:cursor-grabbing",
+                        chrome.header
                     )}
                     style={{ touchAction: 'none' }}
                 >
-                    <div className="flex items-center gap-2">
-                        <GripVertical size={14} className="text-muted-foreground" />
+                    <div className="flex min-w-0 items-center gap-2">
+                        <GripVertical size={14} className={clsx("text-muted-foreground", chrome.headerControls)} />
+                        {ancestors && ancestors.length > 0 && (
+                            <BreadcrumbTrail
+                                ancestors={ancestors}
+                                className={chrome.breadcrumb}
+                                onPanToNode={onPanToNode}
+                            />
+                        )}
                         {isEditingTitle ? (
                             <input
                                 data-no-drag
@@ -633,9 +729,10 @@ const ChatNodeComponent = ({
                             <span
                                 data-no-drag
                                 className={clsx(
-                                    "cursor-pointer text-[10px] font-semibold uppercase tracking-[0.12em] text-foreground hover:text-[color:var(--node-accent)]",
+                                    "cursor-pointer text-[10px] font-semibold uppercase tracking-[0.12em] hover:text-[color:var(--node-accent)]",
+                                    chrome.title,
                                 )}
-                                style={{ color: isEditingTitle ? accentColor : undefined }}
+                                style={{ color: isEditingTitle ? 'var(--node-accent)' : undefined }}
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     setIsEditingTitle(true);
@@ -645,7 +742,7 @@ const ChatNodeComponent = ({
                             </span>
                         )}
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className={clsx("flex items-center gap-1.5", chrome.headerControls)}>
                         <Button
                             data-no-drag
                             size="icon"
@@ -673,10 +770,10 @@ const ChatNodeComponent = ({
                                 }}
                                 title="Open memory subagent"
                             >
-                                <Brain size={16} style={activePanel === 'memory' ? { color: accentColor } : undefined} />
+                                <Brain size={16} style={activePanel === 'memory' ? { color: 'var(--node-accent)' } : undefined} />
                                 <span
-                                    className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center px-1 text-[9px] font-semibold leading-4 text-[#f8fffd]"
-                                    style={{ backgroundColor: accentColor, borderRadius: sharpEdges ? 0 : 999 }}
+                                    className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center px-1 text-[9px] font-semibold leading-4 text-primary-foreground"
+                                    style={{ backgroundColor: 'var(--node-accent)', borderRadius: sharpEdges ? 0 : 999 }}
                                 >
                                     {memoryEntries.length}
                                 </span>
@@ -692,7 +789,7 @@ const ChatNodeComponent = ({
                                 setActivePanel((prev) => (prev === 'system' ? 'chat' : 'system'));
                             }}
                         >
-                            <Settings size={16} style={activePanel === 'system' ? { color: accentColor } : undefined} />
+                            <Settings size={16} style={activePanel === 'system' ? { color: 'var(--node-accent)' } : undefined} />
                         </Button>
                         <Button
                             data-no-drag
@@ -701,11 +798,11 @@ const ChatNodeComponent = ({
                             className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", headerButtonRadiusClass)}
                             onClick={(e) => {
                                 e.stopPropagation();
-                                setBubbleTransparencyMode((prev) => prev === 'auto' ? 'solid' : 'auto');
+                                onCycleVisibility();
                             }}
-                            title={bubbleTransparencyMode === 'auto' ? 'Bubble transparency: Auto' : 'Bubble transparency: Solid'}
+                            title={describeVisibilityOverride(node.visibility, windowVisibility)}
                         >
-                            <Droplets size={16} style={bubbleTransparencyMode === 'auto' ? { color: accentColor } : undefined} />
+                            <Contrast size={16} style={node.visibility ? { color: 'var(--node-accent)' } : undefined} />
                         </Button>
                         <X data-no-drag size={16} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
                     </div>
@@ -714,11 +811,11 @@ const ChatNodeComponent = ({
                 <div className="flex-1 flex flex-col min-h-0 relative">
                     {node.sourceSelection && (
                         <div className={clsx(
-                            "shrink-0 overflow-hidden text-ellipsis whitespace-nowrap border-b border-border/60 p-2 text-[10px] italic font-medium",
-                            (isHovered || isDragging) ? "opacity-100" : "opacity-50",
-                            "bg-secondary/30"
+                            "shrink-0 overflow-hidden text-ellipsis whitespace-nowrap p-2 text-[10px] italic font-medium",
+                            showChrome ? "opacity-100" : "opacity-50",
+                            chrome.header
                         )}>
-                            <span style={{ color: accentColor }}>
+                            <span style={{ color: 'var(--node-accent)' }}>
                                 Origin: &quot;{node.sourceSelection}&quot;
                             </span>
                         </div>
@@ -743,9 +840,9 @@ const ChatNodeComponent = ({
                             <div className="mb-2 flex items-center justify-between">
                                 <div>
                                     <span className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-foreground">Memory Subagent</span>
-                                    <span className="text-[10px] text-[#37535c]">Editable raw context used by the memory subagent.</span>
+                                    <span className="text-[10px] text-muted-foreground">Editable raw context used by the memory subagent.</span>
                                 </div>
-                                <Brain size={15} style={{ color: accentColor }} />
+                                <Brain size={15} style={{ color: 'var(--node-accent)' }} />
                             </div>
                             <Textarea
                                 className="flex-1 resize-none rounded-none border-none bg-transparent p-0 text-xs text-foreground focus-visible:ring-0"
@@ -768,10 +865,10 @@ const ChatNodeComponent = ({
                                             <div
                                                 className={clsx(
                                                     "memory-status-shell relative min-w-0 max-w-[94%] overflow-hidden border px-4 py-2 text-xs leading-tight font-medium text-foreground",
-                                                    dimBubbles ? "opacity-100 shadow-none" : "opacity-100 shadow-[0_2px_7px_rgba(33,36,41,0.09)]",
-                                                    "border-border/60 bg-card",
+                                                    chrome.bubbleShadow,
+                                                    chrome.bubble,
                                                     sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-md)]",
-                                                    memoryWorkflow?.phase === 'error' && "text-[#8a2018]"
+                                                    memoryWorkflow?.phase === 'error' && "text-destructive"
                                                 )}
                                                 style={{
                                                     borderTopLeftRadius: sharpEdges ? 0 : 'var(--canvas-radius-md)',
@@ -814,26 +911,25 @@ const ChatNodeComponent = ({
                                                 }}
                                                 className={clsx(
                                                     "min-w-0 max-w-[94%] select-text break-words px-4 py-2 text-xs leading-tight border font-medium",
-                                                    dimBubbles ? "opacity-100 shadow-none" : "opacity-100",
-                                                    msg.kind === 'memory-request' && "border-[#a78bfa]/30 bg-[#f4efff] text-[#4c2f8a]",
-                                                    msg.kind === 'memory-response' && "border-[#8acfc5]/40 bg-[#e4fbf6] text-[#145a50]",
-                                                    msg.kind === 'compressed' && msg.role !== 'user' && "border-border/60 bg-secondary/50 text-foreground",
+                                                    msg.kind === 'memory-request' && "border-msg-memory-req-border bg-msg-memory-req-bg text-msg-memory-req-fg",
+                                                    msg.kind === 'memory-response' && "border-msg-memory-res-border bg-msg-memory-res-bg text-msg-memory-res-fg",
+                                                    msg.kind === 'compressed' && msg.role !== 'user' && "border-msg-compressed-border bg-msg-compressed-bg text-msg-compressed-fg",
                                                     msg.role === 'user'
-                                                        ? (dimBubbles ? "border-transparent bg-transparent text-[color:var(--node-accent)]" : "")
+                                                        ? chrome.bubbleUser
                                                         : (msg.kind
                                                             ? ""
-                                                            : (dimBubbles ? "border-transparent bg-transparent text-foreground" : "border-border/60 bg-card text-foreground")),
-                                                    isBeautifulUI && !dimBubbles && "shadow-[0_2px_7px_rgba(33,36,41,0.09)]"
+                                                            : clsx(chrome.bubble, "text-foreground")),
+                                                    chrome.bubbleShadow
                                                 )}
                                                 style={{
                                                     wordWrap: 'break-word',
                                                     overflowWrap: 'anywhere',
-                                                    whiteSpace: 'pre-wrap',
+                                                    whiteSpace: shouldRenderMarkdown(msg) ? 'normal' : 'pre-wrap',
                                                     borderTopLeftRadius: sharpEdges ? 0 : 'var(--canvas-radius-md)',
                                                     borderTopRightRadius: sharpEdges ? 0 : 'var(--canvas-radius-md)',
                                                     borderBottomLeftRadius: sharpEdges ? 0 : msg.role === 'user' ? 'var(--canvas-radius-md)' : '4px',
                                                     borderBottomRightRadius: sharpEdges ? 0 : msg.role === 'user' ? '4px' : 'var(--canvas-radius-md)',
-                                                    ...(msg.role === 'user' && !dimBubbles ? { backgroundColor: accentColor, borderColor: accentColor, color: accentTextColor } : {}),
+                                                    ...(msg.role === 'user' && chrome.bubblesOn ? { backgroundColor: 'var(--primary)', borderColor: 'var(--primary)', color: 'var(--primary-foreground)' } : {}),
                                                 }}
                                             >
                                                 {msg.kind && (
@@ -853,7 +949,7 @@ const ChatNodeComponent = ({
                                                                     height={1200}
                                                                     unoptimized
                                                                     sizes="(max-width: 768px) 100vw, 24rem"
-                                                                    className={clsx("h-auto max-w-full border border-[#1b2b33]/20", headerButtonRadiusClass)}
+                                                                    className={clsx("h-auto max-w-full border border-foreground/20", headerButtonRadiusClass)}
                                                                 />
                                                             ) : (
                                                                 <div key={idx} className={clsx("truncate bg-secondary/30 p-1 text-[10px] text-foreground", headerButtonRadiusClass)}>
@@ -863,7 +959,11 @@ const ChatNodeComponent = ({
                                                         ))}
                                                     </div>
                                                 )}
-                                                {msg.kind === 'memory-request' ? 'main agent asked memory subagent' : msg.text}
+                                                {msg.kind === 'memory-request'
+                                                    ? 'main agent asked memory subagent'
+                                                    : shouldRenderMarkdown(msg)
+                                                        ? <MarkdownMessage text={msg.text} />
+                                                        : msg.text}
                                             </div>
                                         </div>
                                     )
@@ -899,7 +999,7 @@ const ChatNodeComponent = ({
                                 <button
                                     type="button"
                                     onClick={() => setAttachedFiles(prev => prev.filter((_, i) => i !== idx))}
-                                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#1b2b33]/10 text-foreground hover:bg-[#1b2b33]/25"
+                                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground hover:bg-foreground/25"
                                     aria-label={`Remove ${file.name}`}
                                 >
                                     <X size={10} />
@@ -910,16 +1010,17 @@ const ChatNodeComponent = ({
                 )}
                 <div className={clsx(
                     "relative flex shrink-0 gap-2 border-t bg-transparent px-3 py-2.5",
-                    attachedFiles.length > 0 ? "border-transparent" : (isActive ? "border-border/60 opacity-100" : "border-transparent opacity-50")
+                    chrome.inputBar,
+                    attachedFiles.length > 0 ? "border-transparent" : chrome.inputControl
                 )}>
                     <input type="file" ref={fileInputRef} className="hidden" multiple onChange={handleFileUpload} />
                     <Button
                         size="icon"
                         variant="outline"
                         className={clsx(
-                            "h-10 w-10 border p-0 bg-transparent hover:bg-[color:var(--node-accent)] hover:text-[#f8fffd]",
+                            "h-10 w-10 border p-0 bg-transparent hover:bg-[color:var(--node-accent)] hover:text-primary-foreground",
                             controlRadiusClass,
-                            isActive ? "border-border/60" : "border-transparent"
+                            chrome.inputControl
                         )}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => fileInputRef.current?.click()}
@@ -941,17 +1042,16 @@ const ChatNodeComponent = ({
                         className={clsx(
                             "h-10 min-h-10 max-h-10 flex-1 resize-none overflow-hidden border bg-background px-3 py-2 text-sm leading-5 text-foreground focus-visible:ring-2",
                             controlRadiusClass,
-                            isActive ? "border-border/60" : "border-transparent"
+                            chrome.inputControl
                         )}
-                        autoFocus
                     />
                     <Button
                         onClick={() => sendMessage()}
                         variant="outline"
                         className={clsx(
-                            "h-10 border bg-transparent px-4 hover:bg-[color:var(--node-accent)] hover:text-[#f8fffd]",
+                            "h-10 border bg-transparent px-4 hover:bg-[color:var(--node-accent)] hover:text-primary-foreground",
                             controlRadiusClass,
-                            isActive ? "border-border/60" : "border-transparent"
+                            chrome.inputControl
                         )}
                     >
                         <Send size={18} />
@@ -963,7 +1063,7 @@ const ChatNodeComponent = ({
                 <div
                     data-no-drag
                     className={clsx(
-                        "absolute inset-x-3 top-12 z-[2400] border border-[#1b2b33]/20 bg-card p-3 shadow-[0_18px_42px_rgba(33,36,41,0.16)]",
+                        "absolute inset-x-3 top-12 z-[2400] border border-foreground/20 bg-card p-3 shadow-[0_18px_42px_color-mix(in_oklab,var(--foreground)_16%,transparent)]",
                         sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                     )}
                     onPointerDown={(e) => e.stopPropagation()}
@@ -971,7 +1071,7 @@ const ChatNodeComponent = ({
                     <div className="mb-2 flex items-center justify-between">
                         <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground">Edit Raw Context</span>
                         <button
-                            className="text-[10px] font-medium text-[#6f4951] hover:text-foreground"
+                            className="text-[10px] font-medium text-muted-foreground hover:text-foreground"
                             onClick={() => {
                                 setEditingMessageIndex(null);
                                 setEditingValue('');
@@ -1003,18 +1103,18 @@ const ChatNodeComponent = ({
             {/* Context Attached Module */}
             <div
                 className={clsx(
-                    "absolute left-6 z-0 border border-[#1b2b33]/20 px-3 py-1 shadow-sm pointer-events-none",
+                    "absolute left-6 z-0 border border-foreground/20 px-3 py-1 shadow-sm pointer-events-none",
                     (contextFeedback || (node.hasInitialContext && node.messages.length === 0))
                         ? "opacity-100 top-[calc(100%-4px)]"
                         : "opacity-0 top-[calc(100%-16px)] pointer-events-none",
-                    showChrome ? "bg-background" : "bg-transparent",
+                    chrome.backgroundOn ? "bg-background" : "bg-transparent",
                     sharpEdges ? "rounded-none" : "rounded-b-[var(--canvas-radius-sm)]"
                 )}
             >
                 <div className="flex items-center space-x-1.5 opacity-80">
                     <span 
                         className="inline-block w-1.5 h-1.5 rounded-full" 
-                        style={{ backgroundColor: accentColor }} 
+                        style={{ backgroundColor: 'var(--node-accent)' }} 
                     />
                     <span className="text-[10px] font-medium tracking-wide text-foreground">
                         {contextFeedback ?? (hasInitialImageContext ? 'Context + Image added' : 'Context added')}
@@ -1026,7 +1126,7 @@ const ChatNodeComponent = ({
                     ref={messageMenuRef}
                     data-no-drag
                     className={clsx(
-                        "absolute z-[2500] min-w-48 border border-border/60 bg-card p-1.5 shadow-[0_10px_24px_rgba(33,36,41,0.16)] backdrop-blur-sm",
+                        "absolute z-[2500] min-w-48 border border-border/60 bg-card p-1.5 shadow-[0_10px_24px_color-mix(in_oklab,var(--foreground)_16%,transparent)] backdrop-blur-sm",
                         sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-sm)]"
                     )}
                     style={{ left: messageMenu.x, top: messageMenu.y }}
@@ -1034,7 +1134,7 @@ const ChatNodeComponent = ({
                 >
                     <button
                         className={clsx(
-                            "mb-1 flex h-8 w-full items-center justify-start gap-2 border border-transparent bg-transparent px-2 text-[11px] font-semibold text-foreground hover:bg-[#edf5f8]",
+                            "mb-1 flex h-8 w-full items-center justify-start gap-2 border border-transparent bg-transparent px-2 text-[11px] font-semibold text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => {
@@ -1047,7 +1147,7 @@ const ChatNodeComponent = ({
                     </button>
                     <button
                         className={clsx(
-                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-[#edf5f8]",
+                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => {
@@ -1059,7 +1159,7 @@ const ChatNodeComponent = ({
                     </button>
                     <button
                         className={clsx(
-                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-[#edf5f8]",
+                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => startEditingMessage(messageMenu.index)}
@@ -1069,7 +1169,7 @@ const ChatNodeComponent = ({
                     </button>
                     <button
                         className={clsx(
-                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-[#edf5f8]",
+                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => offloadMessage(messageMenu.index)}
@@ -1077,10 +1177,10 @@ const ChatNodeComponent = ({
                         <Archive size={13} />
                         Offload
                     </button>
-                    <div className="my-1 h-px bg-[#1b2b33]/10" />
+                    <div className="my-1 h-px bg-foreground/10" />
                     <button
                         className={clsx(
-                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-[#f3ecdd]",
+                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => deleteMessagesAbove(messageMenu.index)}
@@ -1090,7 +1190,7 @@ const ChatNodeComponent = ({
                     </button>
                     <button
                         className={clsx(
-                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-[#f3ecdd]",
+                            "flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-foreground hover:bg-muted",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => deleteMessagesBelow(messageMenu.index)}
@@ -1100,7 +1200,7 @@ const ChatNodeComponent = ({
                     </button>
                     <button
                         className={clsx(
-                            "mt-1 flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-[#9f1d16] hover:bg-[#fff1ee]",
+                            "mt-1 flex h-8 w-full items-center justify-start gap-2 px-2 text-[11px] font-medium text-destructive hover:bg-destructive/10",
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => removeSingleMessage(messageMenu.index)}
@@ -1116,6 +1216,13 @@ const ChatNodeComponent = ({
 
 export const ChatNode = React.memo(ChatNodeComponent, (prev, next) => (
     prev.node === next.node &&
-    prev.isBeautifulUI === next.isBeautifulUI &&
-    prev.sharpEdges === next.sharpEdges
+    prev.node.title === next.node.title &&
+    prev.effectsEnabled === next.effectsEnabled &&
+    prev.sharpEdges === next.sharpEdges &&
+    prev.zoom === next.zoom &&
+    prev.markdownEnabled === next.markdownEnabled &&
+    prev.animationsEnabled === next.animationsEnabled &&
+    prev.windowVisibility === next.windowVisibility &&
+    prev.relation === next.relation &&
+    breadcrumbKey(prev.ancestors) === breadcrumbKey(next.ancestors)
 ));

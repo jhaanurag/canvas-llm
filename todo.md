@@ -39,6 +39,6 @@
 - non project realted animeted cursor in vscode and transprnet and cursive
 - colour coding or clustering virtualization no priority
 - rerender fix (optimize or make a svelte version) 
-- exit animation for all in beautiful mode entry animation
+- exit animation for all in effects-on mode entry animation
 - tags
 - add backend and 

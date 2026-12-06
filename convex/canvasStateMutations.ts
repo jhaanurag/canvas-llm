@@ -1,5 +1,6 @@
 import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
+import { nodeValidator, connectionValidator, contextItemValidator } from "./validators";
 
 /** Maximum nodes per canvas to prevent unbounded growth. */
 const MAX_NODES = 200;
@@ -7,46 +8,6 @@ const MAX_NODES = 200;
 const MAX_CONNECTIONS = 500;
 /** Maximum context buffer items. */
 const MAX_CONTEXT_ITEMS = 50;
-
-const messageValidator = v.object({
-  id: v.string(),
-  role: v.union(v.literal("user"), v.literal("model")),
-  text: v.string(),
-  sourceText: v.optional(v.string()),
-  timestamp: v.number(),
-});
-
-const nodeValidator = v.object({
-  id: v.string(),
-  type: v.union(v.literal("chat"), v.literal("note"), v.literal("drawing")),
-  x: v.number(),
-  y: v.number(),
-  width: v.number(),
-  height: v.number(),
-  messages: v.array(messageValidator),
-  parentId: v.optional(v.string()),
-  sourceSelection: v.optional(v.string()),
-  color: v.optional(v.string()),
-  title: v.optional(v.string()),
-  content: v.optional(v.string()),
-  initialPrompt: v.optional(v.string()),
-  systemPrompt: v.optional(v.string()),
-  autoSend: v.optional(v.boolean()),
-  hasInitialContext: v.optional(v.boolean()),
-});
-
-const connectionValidator = v.object({
-  id: v.string(),
-  fromId: v.string(),
-  toId: v.string(),
-  label: v.optional(v.string()),
-});
-
-const contextItemValidator = v.object({
-  id: v.string(),
-  text: v.string(),
-  sourceNodeId: v.string(),
-});
 
 export const saveForUserId = internalMutation({
   args: {
@@ -65,6 +26,7 @@ export const saveForUserId = internalMutation({
       .withIndex("by_user_id", (q) => q.eq("userId", args.userId))
       .unique();
 
+    // Rows written before userId existed are keyed by the legacy clerkUserId; adopt them on save.
     const legacyExisting = existing
       ? null
       : await ctx.db
@@ -77,7 +39,7 @@ export const saveForUserId = internalMutation({
     if (resolvedExisting) {
       await ctx.db.patch(resolvedExisting._id, {
         userId: args.userId,
-        clerkUserId: undefined,
+        clerkUserId: undefined, // migrates the legacy row to userId
         nodes,
         connections,
         contextBuffer,

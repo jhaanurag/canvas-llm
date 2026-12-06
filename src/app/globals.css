@@ -6,6 +6,20 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-msg-memory-req-bg: var(--msg-memory-req-bg);
+  --color-msg-memory-req-border: var(--msg-memory-req-border);
+  --color-msg-memory-req-fg: var(--msg-memory-req-fg);
+  --color-msg-memory-res-bg: var(--msg-memory-res-bg);
+  --color-msg-memory-res-border: var(--msg-memory-res-border);
+  --color-msg-memory-res-fg: var(--msg-memory-res-fg);
+  --color-msg-compressed-bg: var(--msg-compressed-bg);
+  --color-msg-compressed-border: var(--msg-compressed-border);
+  --color-msg-compressed-fg: var(--msg-compressed-fg);
   --font-sans: var(--font-brand-sans);
   --font-mono: var(--font-brand-mono);
   --color-sidebar-ring: var(--sidebar-ring);
@@ -63,6 +77,11 @@
   --accent: #f7b267;
   --accent-foreground: #2b1811;
   --destructive: #b42318;
+  --destructive-foreground: #fff8ed;
+  --success: #21763c;
+  --success-foreground: #fff8ed;
+  --warning: #946300;
+  --warning-foreground: #fff8ed;
   --border: #c8b9a0;
   --input: #d9ccb6;
   --ring: #0d9488;
@@ -79,6 +98,22 @@
   --sidebar-accent-foreground: #2a3b42;
   --sidebar-border: #c8b9a0;
   --sidebar-ring: #0d9488;
+  --msg-memory-req-bg: #e4f2ff;
+  --msg-memory-req-border: #aac8e4;
+  --msg-memory-req-fg: #0a4067;
+  --msg-memory-res-bg: #e4f6e5;
+  --msg-memory-res-border: #afceb1;
+  --msg-memory-res-fg: #184920;
+  --msg-compressed-bg: #ecf1f1;
+  --msg-compressed-border: #bec6c5;
+  --msg-compressed-fg: #35403e;
+  --canvas-accent: #0f766e;
+  --canvas-accent-70: #0f766eb3;
+  --canvas-grid: #1b2b3317;
+  --canvas-glass: #fff8edcc;
+  --node-accent: #0f766e;
+  --node-accent-15: #0f766e26;
+  --node-accent-70: #0f766eb3;
 }
 
 .dark {
@@ -97,6 +132,11 @@
   --accent: #f7b267;
   --accent-foreground: #28140d;
   --destructive: #f87171;
+  --destructive-foreground: #101f2a;
+  --success: #6dc180;
+  --success-foreground: #101f2a;
+  --warning: #ecb25b;
+  --warning-foreground: #101f2a;
   --border: #2f4d5f;
   --input: #325162;
   --ring: #25c5b7;
@@ -113,6 +153,22 @@
   --sidebar-accent-foreground: #dce8e9;
   --sidebar-border: #2f4d5f;
   --sidebar-ring: #25c5b7;
+  --msg-memory-req-bg: #152b3d;
+  --msg-memory-req-border: #265173;
+  --msg-memory-req-fg: #c2e2ff;
+  --msg-memory-res-bg: #1a2f1b;
+  --msg-memory-res-border: #315833;
+  --msg-memory-res-fg: #a8f4ab;
+  --msg-compressed-bg: #262a29;
+  --msg-compressed-border: #484f4e;
+  --msg-compressed-fg: #d4e1df;
+  --canvas-accent: #25c5b7;
+  --canvas-accent-70: #25c5b7b3;
+  --canvas-grid: #ebf3f424;
+  --canvas-glass: #182733cc;
+  --node-accent: #25c5b7;
+  --node-accent-15: #25c5b726;
+  --node-accent-70: #25c5b7b3;
 }
 
 @layer base {
@@ -130,27 +186,27 @@
     @apply bg-background text-foreground font-sans;
     position: relative;
     overflow: hidden;
-    background-color: #f4ecdd;
+    background-color: var(--background);
   }
 
   ::selection {
-    background: rgba(15, 118, 110, 0.25);
-    color: #10272a;
+    background: color-mix(in oklab, var(--primary) 25%, transparent);
+    color: var(--foreground);
   }
 }
 
 @layer utilities {
   .brand-glass {
-    background: #fff8ed;
+    background: var(--card);
   }
 
   .brand-panel {
-    border: 1px solid rgba(27, 43, 51, 0.2);
-    background: #fff8ed;
+    border: 1px solid color-mix(in oklab, var(--foreground) 20%, transparent);
+    background: var(--card);
   }
 
   .brand-stroke {
-    border: 1px solid rgba(27, 43, 51, 0.28);
+    border: 1px solid color-mix(in oklab, var(--foreground) 28%, transparent);
   }
 
   .brand-title {
@@ -172,7 +228,7 @@
 
   .hover-scroll-x:hover {
     scrollbar-width: thin;
-    scrollbar-color: rgba(27, 43, 51, 0.38) rgba(27, 43, 51, 0.1);
+    scrollbar-color: color-mix(in oklab, var(--foreground) 38%, transparent) color-mix(in oklab, var(--foreground) 10%, transparent);
   }
 
   .hover-scroll-x:hover::-webkit-scrollbar {
@@ -180,12 +236,12 @@
   }
 
   .hover-scroll-x:hover::-webkit-scrollbar-track {
-    background: rgba(27, 43, 51, 0.1);
+    background: color-mix(in oklab, var(--foreground) 10%, transparent);
     border-radius: 999px;
   }
 
   .hover-scroll-x:hover::-webkit-scrollbar-thumb {
-    background: rgba(27, 43, 51, 0.38);
+    background: color-mix(in oklab, var(--foreground) 38%, transparent);
     border-radius: 999px;
   }
 
@@ -203,7 +259,7 @@
 
   .hover-scroll-y:hover {
     scrollbar-width: thin;
-    scrollbar-color: rgba(27, 43, 51, 0.38) rgba(27, 43, 51, 0.1);
+    scrollbar-color: color-mix(in oklab, var(--foreground) 38%, transparent) color-mix(in oklab, var(--foreground) 10%, transparent);
   }
 
   .hover-scroll-y:hover::-webkit-scrollbar {
@@ -211,27 +267,31 @@
   }
 
   .hover-scroll-y:hover::-webkit-scrollbar-track {
-    background: rgba(27, 43, 51, 0.1);
+    background: color-mix(in oklab, var(--foreground) 10%, transparent);
     border-radius: 999px;
   }
 
   .hover-scroll-y:hover::-webkit-scrollbar-thumb {
-    background: rgba(27, 43, 51, 0.38);
+    background: color-mix(in oklab, var(--foreground) 38%, transparent);
     border-radius: 999px;
   }
 
   .memory-status-shell {
-    background: rgba(255, 253, 247, 0.96);
+    background: color-mix(in oklab, var(--card) 96%, transparent);
   }
 
   .memory-status-gradient {
     background:
-      linear-gradient(120deg, rgba(247, 178, 103, 0.08), rgba(15, 118, 110, 0.08), rgba(103, 126, 234, 0.08), rgba(246, 122, 168, 0.08));
+      linear-gradient(120deg,
+        color-mix(in oklab, var(--chart-2) 8%, transparent),
+        color-mix(in oklab, var(--primary) 8%, transparent),
+        color-mix(in oklab, var(--chart-3) 8%, transparent),
+        color-mix(in oklab, var(--chart-5) 8%, transparent));
     animation: memory-gradient-drift 6s linear infinite;
   }
 
   .memory-status-text {
-    background-image: linear-gradient(120deg, #d97706, #0f766e, #4f46e5, #db2777);
+    background-image: linear-gradient(120deg, var(--warning), var(--primary), var(--chart-3), var(--chart-5));
     background-size: 220% 100%;
     background-position: 0% 50%;
     color: transparent;

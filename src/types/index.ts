@@ -36,8 +36,13 @@ export type Node = {
     hasInitialContext?: boolean;
     initialAttachments?: { data: string; mimeType: string; name: string }[];
     memoryEntries?: MemoryEntry[];
+    // Per-window override of the global "windows at rest" setting. undefined = use global.
+    visibility?: 'solid' | 'focus' | 'ghost';
     createdAt?: number;
 };
+
+// How a window relates to the hovered window: the hovered one, its parent/children, or everything else.
+export type NodeRelation = 'self' | 'related' | 'dimmed';
 
 export type Connection = {
     id: string;

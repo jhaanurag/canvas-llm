@@ -1,6 +1,9 @@
 
+// Model id forwarded by /api/llm to GitHub Copilot (the app's chat model is GPT-4.1).
+export const CHAT_MODEL = 'gpt-4.1-2025-04-14';
+
 type ChatHistoryEntry = {
-    role: 'user' | 'model' | 'assistant';
+    role: 'user' | 'assistant';
     text: string;
 };
 
@@ -18,12 +21,13 @@ const PROXY_UNAVAILABLE_MESSAGE =
 
 export type PromptMode = 'router-spawn' | 'spawn-only' | 'memory-subagent' | 'post-memory';
 
-export async function* streamGeminiResponse(
+export async function* streamChatResponse(
     prompt: string,
     history: ChatHistoryEntry[] = [],
     files: { data: string; mimeType: string }[] = [],
     systemPrompt: string = 'You are a helpful AI assistant. Do not reveal the internal workings to the user.',
-    promptMode?: PromptMode
+    promptMode?: PromptMode,
+    markdown?: boolean
 ) {
     const messages: ChatMessage[] = [
         { role: 'system', content: systemPrompt },
@@ -60,13 +64,15 @@ export async function* streamGeminiResponse(
     }
 
     const body = {
-        model: "gpt-4.1-2025-04-14",
+        model: CHAT_MODEL,
         messages,
         stream: true,
         // Orchestration/subagent instruction text is injected server-side by
         // /api/llm based on this flag — it never leaves the server, so it
         // doesn't show up in the browser's network tab or the JS bundle.
-        ...(promptMode ? { promptMode } : {})
+        ...(promptMode ? { promptMode } : {}),
+        // Formatting guidance is also spliced in server-side from this flag (see /api/llm).
+        ...(markdown !== undefined ? { markdown } : {})
     };
 
     try {

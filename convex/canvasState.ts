@@ -9,6 +9,7 @@ export const getForUserId = internalQuery({
       .withIndex("by_user_id", (q) => q.eq("userId", userId))
       .unique();
 
+    // Fallback for rows still keyed by the legacy clerkUserId (see schema.ts).
     const legacyState = state
       ? null
       : await ctx.db

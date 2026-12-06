@@ -8,7 +8,6 @@ import { clsx } from 'clsx';
 interface SelectionMenuProps {
     x: number;
     y: number;
-    isBeautifulUI?: boolean;
     sharpEdges?: boolean;
     accentColor?: string;
     onExpand: () => void;
@@ -16,16 +15,16 @@ interface SelectionMenuProps {
     onClose: () => void;
 }
 
-export const SelectionMenu = ({ x, y, isBeautifulUI = false, sharpEdges = false, accentColor = '#0f766e', onExpand, onAddToContext, onClose }: SelectionMenuProps) => {
+export const SelectionMenu = ({ x, y, sharpEdges = false, accentColor, onExpand, onAddToContext, onClose }: SelectionMenuProps) => {
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-xl';
     const controlRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-lg';
 
-    const cssVars = {
+    // Inherit the theme's --node-accent* from :root unless explicitly overridden.
+    const cssVars = (accentColor ? {
         '--node-accent': accentColor,
         '--node-accent-15': `${accentColor}26`,
-        '--node-accent-70': `${accentColor}b3`,
-        '--node-accent-dark': accentColor === '#0f766e' ? '#0b5a54' : accentColor
-    } as React.CSSProperties;
+        '--node-accent-70': `${accentColor}b3`
+    } : {}) as React.CSSProperties;
 
     return (
         <div
@@ -41,7 +40,7 @@ export const SelectionMenu = ({ x, y, isBeautifulUI = false, sharpEdges = false,
             <Button
                 size="sm"
                 variant="ghost"
-                className={clsx("h-8 border border-border/80 bg-background/80 px-3 text-xs font-semibold uppercase tracking-wider text-foreground hover:bg-[color:var(--node-accent)] hover:text-white transition-colors", controlRadiusClass)}
+                className={clsx("h-8 border border-border/80 bg-background/80 px-3 text-xs font-semibold uppercase tracking-wider text-foreground hover:bg-[color:var(--node-accent)] hover:text-primary-foreground transition-colors", controlRadiusClass)}
                 onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onClick={onExpand}
@@ -52,7 +51,7 @@ export const SelectionMenu = ({ x, y, isBeautifulUI = false, sharpEdges = false,
             <Button
                 size="sm"
                 variant="ghost"
-                className={clsx("h-8 border border-border/80 bg-background/80 px-2.5 text-xs font-semibold text-foreground hover:bg-[color:var(--node-accent)] hover:text-white transition-colors", controlRadiusClass)}
+                className={clsx("h-8 border border-border/80 bg-background/80 px-2.5 text-xs font-semibold text-foreground hover:bg-[color:var(--node-accent)] hover:text-primary-foreground transition-colors", controlRadiusClass)}
                 onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onClick={onAddToContext}
