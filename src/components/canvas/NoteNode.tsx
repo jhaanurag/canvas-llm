@@ -1,7 +1,7 @@
 
 'use client';
 
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useCallback, useRef, useState, useEffect } from 'react';
 import { Node, NodeRelation } from '@/types';
 import { Textarea } from '@/components/ui/textarea';
 import { GripVertical, X, Plus, Contrast } from 'lucide-react';
@@ -12,24 +12,27 @@ import { DEFAULT_GLOBAL_VISIBILITY, chromeClasses, describeVisibilityOverride, r
 interface NoteNodeProps {
     node: Node;
     relation?: NodeRelation;
-    onHoverChange?: (hovered: boolean) => void;
+    // Every callback here is stable for the life of the canvas and takes the node id.
+    onHoverChange: (id: string, hovered: boolean) => void;
     animationsEnabled?: boolean;
     // Drag ticks move the window in the DOM only. onDragEnd commits the final position to state once.
-    onDragPreview: (x: number, y: number) => void;
-    onDragEnd: (x: number, y: number) => void;
-    updateContent: (content: string) => void;
-    onDelete: () => void;
-    onMouseDown: () => void;
+    onDragPreview: (id: string, x: number, y: number) => void;
+    onDragEnd: (id: string, x: number, y: number) => void;
+    onUpdateContent: (id: string, content: string) => void;
+    onDelete: (id: string) => void;
+    onMouseDown: (id: string) => void;
 
     effectsEnabled?: boolean;
     sharpEdges?: boolean;
-    zoom?: number;
+    // Read at event time, so a zoom gesture does not re-render every window.
+    getZoom: () => number;
     onAddToContext: (text: string, nodeId: string) => void;
     windowVisibility?: GlobalVisibility;
-    onCycleVisibility: () => void;
+    onCycleVisibility: (id: string) => void;
 }
 
-const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, onDragPreview, onDragEnd, updateContent, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
+const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, onDragPreview, onDragEnd, onUpdateContent, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, getZoom, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: NoteNodeProps) => {
+    const updateContent = useCallback((content: string) => onUpdateContent(node.id, content), [node.id, onUpdateContent]);
     const [isDragging, setIsDragging] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
     const dragPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -47,12 +50,12 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
         const target = e.target as HTMLElement;
         const isDragHandle = Boolean(target.closest('.drag-handle') && !target.closest('[data-no-drag]'));
         if (isDragHandle) {
-            onMouseDown();
+            onMouseDown(node.id);
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
             setIsDragging(true);
             // Pointer positions are divided by zoom so drag deltas are in world units (the viewport offset cancels out).
-            setDragStart({ x: e.clientX / zoom - node.x, y: e.clientY / zoom - node.y });
+            setDragStart({ x: e.clientX / getZoom() - node.x, y: e.clientY / getZoom() - node.y });
             e.stopPropagation();
         }
     };
@@ -67,9 +70,9 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                const pos = { x: e.clientX / zoom - dragStart.x, y: e.clientY / zoom - dragStart.y };
+                const pos = { x: e.clientX / getZoom() - dragStart.x, y: e.clientY / getZoom() - dragStart.y };
                 dragPosRef.current = pos;
-                onDragPreview(pos.x, pos.y);
+                onDragPreview(node.id, pos.x, pos.y);
             }
         };
         const handlePointerUp = () => {
@@ -77,7 +80,7 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
             // Commit once, at the final spot. Nothing is committed if the pointer never moved.
             const pos = dragPosRef.current;
             dragPosRef.current = null;
-            if (pos) onDragEnd(pos.x, pos.y);
+            if (pos) onDragEnd(node.id, pos.x, pos.y);
         };
 
         if (isDragging) {
@@ -90,7 +93,7 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, onDragPreview, onDragEnd, zoom]);
+    }, [isDragging, dragStart, node.id, onDragPreview, onDragEnd, getZoom]);
 
     return (
         <div
@@ -113,8 +116,8 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
-            onPointerEnter={() => onHoverChange?.(true)}
-            onPointerLeave={() => onHoverChange?.(false)}
+            onPointerEnter={() => onHoverChange(node.id, true)}
+            onPointerLeave={() => onHoverChange(node.id, false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -160,14 +163,14 @@ const NoteNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = 
                                 className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)}
                                 onClick={(e) => {
                                     e.stopPropagation();
-                                    onCycleVisibility();
+                                    onCycleVisibility(node.id);
                                 }}
                                 title={describeVisibilityOverride(node.visibility, windowVisibility)}
                             >
                                 <Contrast size={16} style={node.visibility ? { color: 'var(--node-accent)' } : undefined} />
                             </Button>
                         </div>
-                        <X data-no-drag size={16} className={clsx("cursor-pointer text-muted-foreground hover:text-destructive transition-colors", chrome.headerControls)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
+                        <X data-no-drag size={16} className={clsx("cursor-pointer text-muted-foreground hover:text-destructive transition-colors", chrome.headerControls)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(node.id); }} />
                     </div>
                 </div>
                 <Textarea
@@ -198,7 +201,6 @@ export const NoteNode = React.memo(NoteNodeComponent, (prev, next) => (
     prev.node === next.node &&
     prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
-    prev.zoom === next.zoom &&
     prev.windowVisibility === next.windowVisibility &&
     prev.relation === next.relation &&
     prev.animationsEnabled === next.animationsEnabled

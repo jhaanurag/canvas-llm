@@ -11,25 +11,27 @@ import { DEFAULT_GLOBAL_VISIBILITY, chromeClasses, describeVisibilityOverride, r
 interface DrawingNodeProps {
     node: Node;
     relation?: NodeRelation;
-    onHoverChange?: (hovered: boolean) => void;
+    // Every callback here is stable for the life of the canvas and takes the node id.
+    onHoverChange: (id: string, hovered: boolean) => void;
     animationsEnabled?: boolean;
     // Drag ticks move the window in the DOM only. onDragEnd commits the final position to state once.
-    onDragPreview: (x: number, y: number) => void;
-    onDragEnd: (x: number, y: number) => void;
-    onDelete: () => void;
-    onMouseDown: () => void;
+    onDragPreview: (id: string, x: number, y: number) => void;
+    onDragEnd: (id: string, x: number, y: number) => void;
+    onDelete: (id: string) => void;
+    onMouseDown: (id: string) => void;
     effectsEnabled?: boolean;
     sharpEdges?: boolean;
-    zoom?: number;
+    // Read at event time, so a zoom gesture does not re-render every window.
+    getZoom: () => number;
     onAddToContext?: (text: string, sourceNodeId: string, image?: string) => void;
     windowVisibility?: GlobalVisibility;
-    onCycleVisibility: () => void;
+    onCycleVisibility: (id: string) => void;
 }
 
 // Theme colour for canvas drawing. Canvas can't read var(), so the computed custom property is used.
 const readThemeVar = (el: HTMLElement, name: string) => getComputedStyle(el).getPropertyValue(name).trim();
 
-const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, onDragPreview, onDragEnd, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, zoom = 1, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
+const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled = true, onDragPreview, onDragEnd, onDelete, onMouseDown, effectsEnabled = false, sharpEdges = false, onAddToContext, getZoom, windowVisibility = DEFAULT_GLOBAL_VISIBILITY, onCycleVisibility }: DrawingNodeProps) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
@@ -76,7 +78,7 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
     };
 
     const startDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
-        onMouseDown();
+        onMouseDown(node.id);
         e.stopPropagation();
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -123,21 +125,21 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
         if ((e.target as HTMLElement).closest('[data-no-drag]')) {
             return;
         }
-        onMouseDown();
+        onMouseDown(node.id);
         e.preventDefault();
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
         setIsDragging(true);
         // Pointer positions are divided by zoom so drag deltas are in world units (the viewport offset cancels out).
-        setDragStart({ x: e.clientX / zoom - node.x, y: e.clientY / zoom - node.y });
+        setDragStart({ x: e.clientX / getZoom() - node.x, y: e.clientY / getZoom() - node.y });
     };
 
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                const pos = { x: e.clientX / zoom - dragStart.x, y: e.clientY / zoom - dragStart.y };
+                const pos = { x: e.clientX / getZoom() - dragStart.x, y: e.clientY / getZoom() - dragStart.y };
                 dragPosRef.current = pos;
-                onDragPreview(pos.x, pos.y);
+                onDragPreview(node.id, pos.x, pos.y);
             }
         };
         const handlePointerUp = () => {
@@ -145,7 +147,7 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
             // Commit once, at the final spot. Nothing is committed if the pointer never moved.
             const pos = dragPosRef.current;
             dragPosRef.current = null;
-            if (pos) onDragEnd(pos.x, pos.y);
+            if (pos) onDragEnd(node.id, pos.x, pos.y);
         };
 
         if (isDragging) {
@@ -158,7 +160,7 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, onDragPreview, onDragEnd, zoom]);
+    }, [isDragging, dragStart, node.id, onDragPreview, onDragEnd, getZoom]);
 
     return (
         <div
@@ -181,8 +183,8 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
-            onPointerEnter={() => onHoverChange?.(true)}
-            onPointerLeave={() => onHoverChange?.(false)}
+            onPointerEnter={() => onHoverChange(node.id, true)}
+            onPointerLeave={() => onHoverChange(node.id, false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -245,12 +247,12 @@ const DrawingNodeComponent = ({ node, relation, onHoverChange, animationsEnabled
                             size="icon"
                             variant="ghost"
                             className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", controlRadiusClass)}
-                            onClick={() => onCycleVisibility()}
+                            onClick={() => onCycleVisibility(node.id)}
                             title={describeVisibilityOverride(node.visibility, windowVisibility)}
                         >
                             <Contrast size={14} style={node.visibility ? { color: 'var(--node-accent)' } : undefined} />
                         </Button>
-                        <X data-no-drag size={14} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
+                        <X data-no-drag size={14} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(node.id); }} />
                     </div>
                 </div>
                 <canvas
@@ -293,7 +295,6 @@ export const DrawingNode = React.memo(DrawingNodeComponent, (prev, next) => (
     prev.node === next.node &&
     prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
-    prev.zoom === next.zoom &&
     prev.windowVisibility === next.windowVisibility &&
     prev.relation === next.relation &&
     prev.animationsEnabled === next.animationsEnabled

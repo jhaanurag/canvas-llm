@@ -32,29 +32,31 @@ const breadcrumbKey = (list?: { id: string; title: string }[]) => (
 interface ChatNodeProps {
     node: Node;
     relation?: NodeRelation;
-    onHoverChange?: (hovered: boolean) => void;
+    // Every callback here is stable for the life of the canvas and takes the node id, so memoised windows never go stale.
+    onHoverChange: (id: string, hovered: boolean) => void;
     // Ancestors root-first, as id + title. Only present when the node has a parent that exists.
     ancestors?: { id: string; title: string }[];
     onPanToNode?: (id: string) => void;
     // Drag ticks move the window in the DOM only. onDragEnd commits the final position to state once.
-    onDragPreview: (x: number, y: number) => void;
-    onDragEnd: (x: number, y: number) => void;
-    updateMessages: (messages: Message[]) => void;
-    updateTitle: (title: string) => void;
-    updateSystemPrompt: (prompt: string) => void;
-    updateMemoryEntries: (entries: MemoryEntry[]) => void;
-    onDelete: () => void;
-    onMouseDown: () => void;
+    onDragPreview: (id: string, x: number, y: number) => void;
+    onDragEnd: (id: string, x: number, y: number) => void;
+    onUpdateMessages: (id: string, messages: Message[]) => void;
+    onUpdateTitle: (id: string, title: string) => void;
+    onUpdateSystemPrompt: (id: string, prompt: string) => void;
+    onUpdateMemoryEntries: (id: string, entries: MemoryEntry[]) => void;
+    onDelete: (id: string) => void;
+    onMouseDown: (id: string) => void;
     onAddToContext: (text: string, nodeId: string) => void;
-    onBranchFromMessage: (messageIndex: number) => void;
-    onSpawnChats: (specs: { title?: string; prompt: string }[]) => void;
+    onBranchFromMessage: (nodeId: string, messageIndex: number) => void;
+    onSpawnChats: (nodeId: string, specs: { title?: string; prompt: string }[]) => void;
     effectsEnabled?: boolean;
     sharpEdges?: boolean;
     animationsEnabled?: boolean;
     markdownEnabled?: boolean;
-    zoom?: number;
+    // Read at event time, so a zoom gesture does not re-render every window.
+    getZoom: () => number;
     windowVisibility?: GlobalVisibility;
-    onCycleVisibility: () => void;
+    onCycleVisibility: (id: string) => void;
 }
 
 // Root › … › parent › (the current title follows in the header). With more than 3 levels the middle is shown as …
@@ -108,10 +110,10 @@ const ChatNodeComponent = ({
     onPanToNode,
     onDragPreview,
     onDragEnd,
-    updateMessages,
-    updateTitle,
-    updateSystemPrompt,
-    updateMemoryEntries,
+    onUpdateMessages,
+    onUpdateTitle,
+    onUpdateSystemPrompt,
+    onUpdateMemoryEntries,
     onDelete,
     onMouseDown,
     onAddToContext,
@@ -121,10 +123,16 @@ const ChatNodeComponent = ({
     sharpEdges = false,
     animationsEnabled = true,
     markdownEnabled = true,
-    zoom = 1,
+    getZoom,
     windowVisibility = DEFAULT_GLOBAL_VISIBILITY,
     onCycleVisibility,
 }: ChatNodeProps) => {
+    // Bind the node id once, so the rest of this component can keep calling these by their short names.
+    const nodeId = node.id;
+    const updateMessages = useCallback((messages: Message[]) => onUpdateMessages(nodeId, messages), [nodeId, onUpdateMessages]);
+    const updateTitle = useCallback((title: string) => onUpdateTitle(nodeId, title), [nodeId, onUpdateTitle]);
+    const updateSystemPrompt = useCallback((prompt: string) => onUpdateSystemPrompt(nodeId, prompt), [nodeId, onUpdateSystemPrompt]);
+    const updateMemoryEntries = useCallback((entries: MemoryEntry[]) => onUpdateMemoryEntries(nodeId, entries), [nodeId, onUpdateMemoryEntries]);
     const shellRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const outerRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius)]';
     const headerButtonRadiusClass = sharpEdges ? 'rounded-none' : 'rounded-[var(--canvas-radius-xs)]';
@@ -235,12 +243,12 @@ const ChatNodeComponent = ({
         const target = e.target as HTMLElement;
         const isDragHandle = Boolean(target.closest('.drag-handle') && !target.closest('[data-no-drag]'));
         if (isDragHandle) {
-            onMouseDown();
+            onMouseDown(node.id);
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
             setIsDragging(true);
             // Pointer positions are divided by zoom so drag deltas are in world units (the viewport offset cancels out).
-            setDragStart({ x: e.clientX / zoom - node.x, y: e.clientY / zoom - node.y });
+            setDragStart({ x: e.clientX / getZoom() - node.x, y: e.clientY / getZoom() - node.y });
             e.stopPropagation();
         }
     };
@@ -248,9 +256,9 @@ const ChatNodeComponent = ({
     useEffect(() => {
         const handlePointerMove = (e: PointerEvent) => {
             if (isDragging) {
-                const pos = { x: e.clientX / zoom - dragStart.x, y: e.clientY / zoom - dragStart.y };
+                const pos = { x: e.clientX / getZoom() - dragStart.x, y: e.clientY / getZoom() - dragStart.y };
                 dragPosRef.current = pos;
-                onDragPreview(pos.x, pos.y);
+                onDragPreview(node.id, pos.x, pos.y);
             }
         };
         const handlePointerUp = () => {
@@ -258,7 +266,7 @@ const ChatNodeComponent = ({
             // Commit once, at the final spot. Nothing is committed if the pointer never moved.
             const pos = dragPosRef.current;
             dragPosRef.current = null;
-            if (pos) onDragEnd(pos.x, pos.y);
+            if (pos) onDragEnd(node.id, pos.x, pos.y);
         };
 
         if (isDragging) {
@@ -271,7 +279,7 @@ const ChatNodeComponent = ({
             window.removeEventListener('pointerup', handlePointerUp);
             window.removeEventListener('pointercancel', handlePointerUp);
         };
-    }, [isDragging, dragStart, onDragPreview, onDragEnd, zoom]);
+    }, [isDragging, dragStart, node.id, onDragPreview, onDragEnd, getZoom]);
 
     const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;
@@ -498,7 +506,7 @@ const ChatNodeComponent = ({
             const spawnSpecs = spawnMatch ? parseSpawnSpecs(spawnMatch[1]) : [];
             if (spawnSpecs.length > 0) {
                 setAssistantActivity('Opening deep-dive chats');
-                onSpawnChats(spawnSpecs);
+                onSpawnChats(node.id, spawnSpecs);
                 updateMessages([...newMessages, {
                     ...assistantMsg,
                     text: `Opened ${spawnSpecs.length} deep-dive chat${spawnSpecs.length === 1 ? '' : 's'}.`,
@@ -551,16 +559,29 @@ const ChatNodeComponent = ({
                     'post-memory',
                     markdownEnabled
                 );
-                for await (const chunk of finalStream) {
-                    if (assistantText.length === 0) {
-                        setAssistantActivity(null);
-                    }
-                    assistantText += chunk;
+                // Tokens are batched per animation frame: one message update per frame instead of one per token.
+                // Only this window re-renders, and the final flush always writes the complete text.
+                const streamFrame: { id: number | null } = { id: null };
+                const flushStreamText = () => {
+                    streamFrame.id = null;
                     updateMessages([
                         ...workingMessages,
                         { ...assistantMsg, text: assistantText },
                     ]);
+                };
+                try {
+                    for await (const chunk of finalStream) {
+                        if (assistantText.length === 0) {
+                            setAssistantActivity(null);
+                        }
+                        assistantText += chunk;
+                        if (streamFrame.id === null) streamFrame.id = requestAnimationFrame(flushStreamText);
+                    }
+                } finally {
+                    // On error, drop any queued frame so a partial reply cannot overwrite the error message.
+                    if (streamFrame.id !== null) cancelAnimationFrame(streamFrame.id);
                 }
+                flushStreamText();
                 setAssistantActivity(null);
                 setMemoryWorkflow({
                     phase: 'complete',
@@ -591,7 +612,7 @@ const ChatNodeComponent = ({
             setAssistantActivity(null);
             setIsSending(false);
         }
-    }, [attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, markdownEnabled, memoryEntries.length, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
+    }, [attachedFiles, buildMemoryBankText, buildVisibleHistory, collectStreamText, input, isSending, markdownEnabled, memoryEntries.length, node.id, node.messages, onSpawnChats, parseSpawnSpecs, shouldForceMemoryLookup, systemPrompt, updateMessages]);
 
     useEffect(() => {
         if (node.autoSend && node.initialPrompt && node.messages.length === 0) {
@@ -644,6 +665,7 @@ const ChatNodeComponent = ({
         const shell = nodeShellRef.current;
         if (!shell) return;
         const shellRect = shell.getBoundingClientRect();
+        const zoom = getZoom();
         const menuWidth = 196;
         const menuHeight = 292;
         const padding = 12;
@@ -685,8 +707,8 @@ const ChatNodeComponent = ({
             onMouseLeave={() => {
                 setIsHovered(false);
             }}
-            onPointerEnter={() => onHoverChange?.(true)}
-            onPointerLeave={() => onHoverChange?.(false)}
+            onPointerEnter={() => onHoverChange(node.id, true)}
+            onPointerLeave={() => onHoverChange(node.id, false)}
             onFocus={() => setHasFocusWithin(true)}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget as HTMLElement | null)) setHasFocusWithin(false);
@@ -810,13 +832,13 @@ const ChatNodeComponent = ({
                             className={clsx("h-7 w-7 p-0 hover:bg-[color:var(--node-accent-15)]", headerButtonRadiusClass)}
                             onClick={(e) => {
                                 e.stopPropagation();
-                                onCycleVisibility();
+                                onCycleVisibility(node.id);
                             }}
                             title={describeVisibilityOverride(node.visibility, windowVisibility)}
                         >
                             <Contrast size={16} style={node.visibility ? { color: 'var(--node-accent)' } : undefined} />
                         </Button>
-                        <X data-no-drag size={16} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(); }} />
+                        <X data-no-drag size={16} className="cursor-pointer text-muted-foreground hover:text-destructive transition-colors" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onDelete(node.id); }} />
                     </div>
                 </div>
 
@@ -1150,7 +1172,7 @@ const ChatNodeComponent = ({
                             sharpEdges ? "rounded-none" : "rounded-[var(--canvas-radius-xs)]"
                         )}
                         onClick={() => {
-                            onBranchFromMessage(messageMenu.index);
+                            onBranchFromMessage(node.id, messageMenu.index);
                             setMessageMenu(null);
                         }}
                     >
@@ -1231,7 +1253,6 @@ export const ChatNode = React.memo(ChatNodeComponent, (prev, next) => (
     prev.node.title === next.node.title &&
     prev.effectsEnabled === next.effectsEnabled &&
     prev.sharpEdges === next.sharpEdges &&
-    prev.zoom === next.zoom &&
     prev.markdownEnabled === next.markdownEnabled &&
     prev.animationsEnabled === next.animationsEnabled &&
     prev.windowVisibility === next.windowVisibility &&

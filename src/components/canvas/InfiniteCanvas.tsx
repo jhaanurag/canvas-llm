@@ -40,6 +40,100 @@ function clampZoom(value: number) {
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
 }
 
+// Same identity for the life of the component, but always runs the latest fn. Memoised windows can hold it without going stale.
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+    const fnRef = useRef(fn);
+    useEffect(() => {
+        fnRef.current = fn;
+    });
+    return useCallback((...args: A) => fnRef.current(...args), []);
+}
+
+type MinimapOverlayProps = {
+    overlayRef: React.RefObject<HTMLDivElement | null>;
+    indicatorRef: React.RefObject<HTMLDivElement | null>;
+    dots: React.ReactNode;
+    effectsEnabled: boolean;
+    sharpEdges: boolean;
+    positionClass: string;
+    isDragging: boolean;
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
+};
+
+// Memoised, and its hover state is local, so hovering or panning never re-renders the rest of the canvas.
+// The viewport marker is positioned by the parent through indicatorRef, at most once per frame.
+const MinimapOverlay = React.memo(function MinimapOverlay({
+    overlayRef,
+    indicatorRef,
+    dots,
+    effectsEnabled,
+    sharpEdges,
+    positionClass,
+    isDragging,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+}: MinimapOverlayProps) {
+    const [isHovered, setIsHovered] = useState(false);
+    const lit = isHovered || isDragging;
+    return (
+        <div className={clsx(
+            "fixed right-4 z-[1000] hidden h-32 w-44 overflow-hidden border p-3 backdrop-blur-xl md:block",
+            positionClass,
+            effectsEnabled
+                ? (lit ? "opacity-100" : "opacity-78")
+                : "opacity-95",
+            effectsEnabled
+                ? "border-background/30 shadow-[0_16px_40px_color-mix(in_oklab,var(--foreground)_18%,transparent)]"
+                : (lit
+                    ? "border-border bg-secondary/90 shadow-none"
+                    : "border-transparent bg-secondary/70 shadow-none"),
+            sharpEdges ? "rounded-none" : "rounded-[28px]"
+        )}
+            data-ui-overlay
+            ref={overlayRef}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onPointerEnter={() => setIsHovered(true)}
+            onPointerLeave={() => setIsHovered(false)}
+            style={{
+                backgroundColor: effectsEnabled ? "var(--canvas-glass)" : undefined,
+                touchAction: 'none',
+            }}
+        >
+            <div
+                className={clsx(
+                    "pointer-events-none absolute inset-0",
+                    sharpEdges ? "rounded-none" : "rounded-[28px]"
+                )}
+                style={{
+                    background: effectsEnabled
+                        ? `radial-gradient(circle at 32% 28%, color-mix(in oklab, var(--card) 42%, transparent), transparent 38%), radial-gradient(circle at 70% 72%, color-mix(in oklab, var(--primary) 12%, transparent), transparent 45%)`
+                        : undefined,
+                }}
+            />
+            <div className="relative h-full w-full">
+                {dots}
+                <div
+                    ref={indicatorRef}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full"
+                    style={{
+                        width: '30px',
+                        height: '30px',
+                        background: `radial-gradient(circle, color-mix(in oklab, var(--primary) 25%, transparent) 0%, color-mix(in oklab, var(--primary) 14%, transparent) 45%, color-mix(in oklab, var(--primary) 6%, transparent) 70%, transparent 100%)`,
+                        filter: 'blur(2px)',
+                        boxShadow: `0 0 22px color-mix(in oklab, var(--primary) 19%, transparent)`,
+                    }}
+                />
+            </div>
+        </div>
+    );
+});
+
 // Last theme written to <html>. Only vars whose value changed are set, and an unchanged seed set costs nothing.
 let appliedThemeKey = '';
 let appliedThemeVars: Record<string, string> = {};
@@ -321,7 +415,6 @@ export const InfiniteCanvas = () => {
     const [showButtonLabels, setShowButtonLabels] = useState(true);
     const [animationsEnabled, setAnimationsEnabled] = useState(true);
     const [markdownEnabled, setMarkdownEnabled] = useState(true);
-    const [isMinimapHovered, setIsMinimapHovered] = useState(false);
     const [isMinimapDragging, setIsMinimapDragging] = useState(false);
     // Window the pointer is over. Drives the parent/child highlight.
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -345,6 +438,9 @@ export const InfiniteCanvas = () => {
     const lastSelectionRef = useRef('');
     const isSpacePanningRef = useRef(false);
     const saveTimerRef = useRef<number | null>(null);
+    const saveIdleRef = useRef<number | null>(null);
+    const viewportIndicatorRef = useRef<HTMLDivElement>(null);
+    const viewportFrameRef = useRef<number | null>(null);
     const lastSavedSnapshotRef = useRef(
         initialDraft && hasCanvasContent(initialDraft)
             ? JSON.stringify(sanitizeStateForStorage(initialDraft))
@@ -355,6 +451,19 @@ export const InfiniteCanvas = () => {
     useEffect(() => {
         offsetRef.current = offset;
     }, [offset]);
+
+    // The minimap's view marker moves at most once per frame and never re-renders the minimap.
+    useEffect(() => {
+        if (!showMinimap) return;
+        if (viewportFrameRef.current !== null) cancelAnimationFrame(viewportFrameRef.current);
+        viewportFrameRef.current = requestAnimationFrame(() => {
+            viewportFrameRef.current = null;
+            const el = viewportIndicatorRef.current;
+            if (!el) return;
+            el.style.left = `${((((-offset.x + window.innerWidth / 2) / zoom) - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`;
+            el.style.top = `${((((-offset.y + window.innerHeight / 2) / zoom) - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`;
+        });
+    }, [offset, zoom, showMinimap]);
 
     useEffect(() => {
         nodesRef.current = nodes;
@@ -531,30 +640,37 @@ export const InfiniteCanvas = () => {
     }, []);
     const markLocalEdit = useCallback(() => {}, []);
 
-    const persistedCanvasState = useMemo(() => sanitizeStateForStorage({
-        nodes,
-        connections,
-        contextBuffer,
-    }), [nodes, connections, contextBuffer]);
-
+    // Autosave waits 700 ms after the last change, then serialises and writes when the browser is idle.
+    // Nothing is stringified per change, so a streaming reply costs no JSON work until it settles.
     useEffect(() => {
-        if (saveTimerRef.current !== null) {
-            clearTimeout(saveTimerRef.current);
-        }
-        const snapshot = JSON.stringify(persistedCanvasState);
-        if (snapshot === lastSavedSnapshotRef.current) return;
-
-        saveTimerRef.current = window.setTimeout(() => {
+        const save = () => {
+            saveIdleRef.current = null;
+            const snapshot = JSON.stringify(sanitizeStateForStorage({ nodes, connections, contextBuffer }));
+            if (snapshot === lastSavedSnapshotRef.current) return;
             window.localStorage.setItem(UNSAVED_DRAFT_KEY, snapshot);
             lastSavedSnapshotRef.current = snapshot;
+        };
+
+        saveTimerRef.current = window.setTimeout(() => {
+            saveTimerRef.current = null;
+            if ('requestIdleCallback' in window) {
+                saveIdleRef.current = window.requestIdleCallback(save, { timeout: 2000 });
+            } else {
+                save();
+            }
         }, 700);
 
         return () => {
             if (saveTimerRef.current !== null) {
                 clearTimeout(saveTimerRef.current);
+                saveTimerRef.current = null;
+            }
+            if (saveIdleRef.current !== null) {
+                window.cancelIdleCallback(saveIdleRef.current);
+                saveIdleRef.current = null;
             }
         };
-    }, [persistedCanvasState]);
+    }, [nodes, connections, contextBuffer]);
 
     // Global selection listener for better reliability across all DOM elements and textareas
     useEffect(() => {
@@ -820,6 +936,8 @@ export const InfiniteCanvas = () => {
     // Zoom and offset are updated in the same order, so the anchor math stays consistent
     // even when several wheel events land before React re-renders.
     const applyZoomAt = useCallback((requestedZoom: number, anchorX: number, anchorY: number) => {
+        // A wheel pan may still be waiting for its frame. Apply it first so the anchor math sees the same offset.
+        flushPendingPan();
         const prevZoom = zoomRef.current;
         const nextZoom = clampZoom(requestedZoom);
         if (nextZoom === prevZoom) return;
@@ -836,7 +954,7 @@ export const InfiniteCanvas = () => {
             x: anchorX - (anchorX - prev.x) * ratio,
             y: anchorY - (anchorY - prev.y) * ratio,
         }, nextZoom));
-    }, [clampOffsetToWorld]);
+    }, [clampOffsetToWorld, flushPendingPan]);
 
     const getCanvasAnchor = useCallback((clientX: number, clientY: number) => {
         const rect = canvasRef.current?.getBoundingClientRect();
@@ -855,6 +973,7 @@ export const InfiniteCanvas = () => {
     const zoomIn = useCallback(() => zoomAroundViewportCenter(zoomRef.current * ZOOM_BUTTON_STEP), [zoomAroundViewportCenter]);
     const zoomOut = useCallback(() => zoomAroundViewportCenter(zoomRef.current / ZOOM_BUTTON_STEP), [zoomAroundViewportCenter]);
     const resetZoom = useCallback(() => zoomAroundViewportCenter(1), [zoomAroundViewportCenter]);
+    const getZoom = useCallback(() => zoomRef.current, []);
 
     const updateOffsetFromMinimapPointer = useCallback((clientX: number, clientY: number) => {
         const minimapEl = minimapRef.current;
@@ -966,10 +1085,15 @@ export const InfiniteCanvas = () => {
             const target = e.target as HTMLElement;
             if (shouldIgnorePanTarget(target)) return;
             e.preventDefault();
-            setOffset((prev) => clampOffsetToWorld({
-                x: prev.x - e.deltaX,
-                y: prev.y - e.deltaY,
-            }, zoomRef.current));
+            // Batched like drag panning: one offset update per frame instead of one per wheel event.
+            pendingPanDeltaRef.current.x -= e.deltaX;
+            pendingPanDeltaRef.current.y -= e.deltaY;
+            if (panFrameRef.current === null) {
+                panFrameRef.current = requestAnimationFrame(() => {
+                    panFrameRef.current = null;
+                    flushPendingPan();
+                });
+            }
         };
 
         // Safari (macOS) reports trackpad pinch as gesture events with a cumulative scale.
@@ -1000,7 +1124,7 @@ export const InfiniteCanvas = () => {
             el.removeEventListener('gesturechange', handleGestureChange);
             el.removeEventListener('gestureend', handleGestureEnd);
         };
-    }, [applyZoomAt, clampOffsetToWorld, getCanvasAnchor, shouldIgnorePanTarget]);
+    }, [applyZoomAt, flushPendingPan, getCanvasAnchor, shouldIgnorePanTarget]);
 
     const addNode = useCallback((type: Node['type'], x: number, y: number, parentId?: string, sourceSelection?: string, overrides?: Partial<Node>) => {
         markLocalEdit();
@@ -1108,7 +1232,7 @@ export const InfiniteCanvas = () => {
         }
     }, []);
 
-    const previewNodePosition = useCallback((id: string, x: number, y: number) => {
+    const previewNodePosition = useStableCallback((id: string, x: number, y: number) => {
         const next = resolveDragPosition(id, x, y);
         if (!next) return;
         dragPreviewRef.current = { id, x: next.x, y: next.y };
@@ -1118,9 +1242,9 @@ export const InfiniteCanvas = () => {
             const preview = dragPreviewRef.current;
             if (preview) paintDragPreview(preview.id, preview.x, preview.y);
         });
-    }, [paintDragPreview, resolveDragPosition]);
+    });
 
-    const commitNodePosition = useCallback((id: string, x: number, y: number) => {
+    const commitNodePosition = useStableCallback((id: string, x: number, y: number) => {
         if (dragFrameRef.current !== null) {
             cancelAnimationFrame(dragFrameRef.current);
             dragFrameRef.current = null;
@@ -1130,7 +1254,7 @@ export const InfiniteCanvas = () => {
         const next = resolveDragPosition(id, x, y);
         if (next) paintDragPreview(id, next.x, next.y);
         updateNodePos(id, x, y);
-    }, [paintDragPreview, resolveDragPosition, updateNodePos]);
+    });
 
     const bringToFront = useCallback((id: string) => {
         setNodes(prev => {
@@ -1171,6 +1295,12 @@ export const InfiniteCanvas = () => {
         setNodes((prev) => prev.map(n => n.id === id ? { ...n, visibility } : n));
     }, [markLocalEdit]);
 
+    // Reads the window's current override from the ref, so this callback never changes identity.
+    const cycleNodeVisibility = useCallback((id: string) => {
+        const current = nodesRef.current.find((entry) => entry.id === id);
+        updateNodeVisibility(id, nextVisibilityOverride(current?.visibility));
+    }, [updateNodeVisibility]);
+
     const applyWindowPreset = useCallback((preset: WindowPreset) => {
         setWindowVisibility({ preset, custom: PRESETS[preset] });
     }, []);
@@ -1199,7 +1329,7 @@ export const InfiniteCanvas = () => {
         setContextBuffer(prev => [...prev, { id: uuidv4(), text: normalizedText || 'Context', sourceNodeId, image }]);
     }, [markLocalEdit]);
 
-    const branchFromChatMessage = useCallback((nodeId: string, messageIndex: number) => {
+    const branchFromChatMessage = useStableCallback((nodeId: string, messageIndex: number) => {
         const node = nodes.find((entry) => entry.id === nodeId);
         if (!node || node.type !== 'chat') return;
         const targetMessage = node.messages[messageIndex];
@@ -1225,9 +1355,9 @@ export const InfiniteCanvas = () => {
             } : entry));
         }, 100);
 
-    }, [addNode, connections, markLocalEdit, nodes, worldToScreen]);
+    });
 
-    const spawnChatsFromNode = useCallback((nodeId: string, specs: { title?: string; prompt: string }[]) => {
+    const spawnChatsFromNode = useStableCallback((nodeId: string, specs: { title?: string; prompt: string }[]) => {
         const sourceNode = nodes.find((entry) => entry.id === nodeId);
         const toSpawn = specs.filter((spec) => spec.prompt.trim());
         // One vertical column to the right of the source, centred on the source's vertical midpoint.
@@ -1245,7 +1375,7 @@ export const InfiniteCanvas = () => {
                 autoSend: true,
             });
         });
-    }, [addNode, nodes, worldToScreen]);
+    });
 
     const removeFromContext = useCallback((id: string) => {
         markLocalEdit();
@@ -1436,6 +1566,7 @@ export const InfiniteCanvas = () => {
         return relations;
     }, [activeHoverId, links, nodes]);
 
+    // Every callback passed to a window is stable and takes the node id. Only the windows whose data or relation changed re-render.
     const renderedNodes = useMemo(() => (
         nodes.map((node) => {
             if (node.type === 'chat') {
@@ -1444,27 +1575,27 @@ export const InfiniteCanvas = () => {
                         key={node.id}
                         node={node}
                         relation={relationById?.get(node.id)}
-                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
-                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
-                        updateMessages={(msgs) => updateNodeMessages(node.id, msgs)}
-                        updateTitle={(title) => updateNodeTitle(node.id, title)}
-                        updateSystemPrompt={(prompt) => updateNodeSystemPrompt(node.id, prompt)}
-                        updateMemoryEntries={(entries) => updateNodeMemoryEntries(node.id, entries)}
-                        onDelete={() => deleteNode(node.id)}
+                        onHoverChange={setNodeHovered}
+                        onDragPreview={previewNodePosition}
+                        onDragEnd={commitNodePosition}
+                        onUpdateMessages={updateNodeMessages}
+                        onUpdateTitle={updateNodeTitle}
+                        onUpdateSystemPrompt={updateNodeSystemPrompt}
+                        onUpdateMemoryEntries={updateNodeMemoryEntries}
+                        onDelete={deleteNode}
                         effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
                         animationsEnabled={animationsEnabled}
                         markdownEnabled={markdownEnabled}
                         windowVisibility={windowVisibility}
-                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
-                        onAddToContext={(text) => addToContext(text, node.id)}
-                        onBranchFromMessage={(messageIndex) => branchFromChatMessage(node.id, messageIndex)}
-                        onSpawnChats={(specs) => spawnChatsFromNode(node.id, specs)}
+                        onCycleVisibility={cycleNodeVisibility}
+                        onAddToContext={addToContext}
+                        onBranchFromMessage={branchFromChatMessage}
+                        onSpawnChats={spawnChatsFromNode}
                         ancestors={breadcrumbs.get(node.id)}
                         onPanToNode={panToNode}
-                        onMouseDown={() => bringToFront(node.id)}
-                        zoom={zoom}
+                        onMouseDown={bringToFront}
+                        getZoom={getZoom}
                     />
                 );
             }
@@ -1474,19 +1605,19 @@ export const InfiniteCanvas = () => {
                         key={node.id}
                         node={node}
                         relation={relationById?.get(node.id)}
-                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
-                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
-                        updateContent={(content) => updateNodeContent(node.id, content)}
-                        onDelete={() => deleteNode(node.id)}
+                        onHoverChange={setNodeHovered}
+                        onDragPreview={previewNodePosition}
+                        onDragEnd={commitNodePosition}
+                        onUpdateContent={updateNodeContent}
+                        onDelete={deleteNode}
                         effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
-                        onMouseDown={() => bringToFront(node.id)}
+                        onMouseDown={bringToFront}
                         onAddToContext={addToContext}
-                        zoom={zoom}
+                        getZoom={getZoom}
                         animationsEnabled={animationsEnabled}
                         windowVisibility={windowVisibility}
-                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
+                        onCycleVisibility={cycleNodeVisibility}
                     />
                 );
             }
@@ -1496,18 +1627,18 @@ export const InfiniteCanvas = () => {
                         key={node.id}
                         node={node}
                         relation={relationById?.get(node.id)}
-                        onHoverChange={(hovered) => setNodeHovered(node.id, hovered)}
-                        onDragPreview={(x, y) => previewNodePosition(node.id, x, y)}
-                        onDragEnd={(x, y) => commitNodePosition(node.id, x, y)}
-                        onDelete={() => deleteNode(node.id)}
+                        onHoverChange={setNodeHovered}
+                        onDragPreview={previewNodePosition}
+                        onDragEnd={commitNodePosition}
+                        onDelete={deleteNode}
                         effectsEnabled={effectsEnabled}
                         sharpEdges={sharpEdges}
-                        onMouseDown={() => bringToFront(node.id)}
+                        onMouseDown={bringToFront}
                         onAddToContext={addToContext}
-                        zoom={zoom}
+                        getZoom={getZoom}
                         animationsEnabled={animationsEnabled}
                         windowVisibility={windowVisibility}
-                        onCycleVisibility={() => updateNodeVisibility(node.id, nextVisibilityOverride(node.visibility))}
+                        onCycleVisibility={cycleNodeVisibility}
                     />
                 );
             }
@@ -1521,10 +1652,14 @@ export const InfiniteCanvas = () => {
         spawnChatsFromNode,
         bringToFront,
         breadcrumbs,
+        commitNodePosition,
+        cycleNodeVisibility,
         deleteNode,
+        getZoom,
         nodes,
         effectsEnabled,
         panToNode,
+        previewNodePosition,
         relationById,
         setNodeHovered,
         sharpEdges,
@@ -1533,11 +1668,7 @@ export const InfiniteCanvas = () => {
         updateNodeSystemPrompt,
         updateNodeTitle,
         updateNodeMessages,
-        commitNodePosition,
-        previewNodePosition,
-        updateNodeVisibility,
-        windowVisibility,
-        zoom
+        windowVisibility
     ]);
 
     const minimapDots = useMemo(() => (
@@ -1871,59 +2002,18 @@ export const InfiniteCanvas = () => {
             </div>
 
             {showMinimap && (
-                <div className={clsx(
-                    "fixed right-4 z-[1000] hidden h-32 w-44 overflow-hidden border p-3 backdrop-blur-xl md:block",
-                    minimapPositionClass,
-                    effectsEnabled
-                        ? (isMinimapHovered || isMinimapDragging ? "opacity-100" : "opacity-78")
-                        : "opacity-95",
-                    effectsEnabled
-                        ? "border-white/30 shadow-[0_16px_40px_rgba(33,36,41,0.18)]"
-                        : (isMinimapHovered || isMinimapDragging
-                            ? "border-border bg-secondary/90 shadow-none"
-                            : "border-transparent bg-secondary/70 shadow-none"),
-                    sharpEdges ? "rounded-none" : "rounded-[28px]"
-                )}
-                    data-ui-overlay
-                    ref={minimapRef}
+                <MinimapOverlay
+                    overlayRef={minimapRef}
+                    indicatorRef={viewportIndicatorRef}
+                    dots={minimapDots}
+                    effectsEnabled={effectsEnabled}
+                    sharpEdges={sharpEdges}
+                    positionClass={minimapPositionClass}
+                    isDragging={isMinimapDragging}
                     onPointerDown={onMinimapPointerDown}
                     onPointerMove={onMinimapPointerMove}
                     onPointerUp={onMinimapPointerUp}
-                    onPointerCancel={onMinimapPointerUp}
-                    onPointerEnter={() => setIsMinimapHovered(true)}
-                    onPointerLeave={() => setIsMinimapHovered(false)}
-                    style={{
-                        backgroundColor: effectsEnabled ? "var(--canvas-glass)" : undefined,
-                        touchAction: 'none',
-                    }}
-                >
-                    <div
-                        className={clsx(
-                            "pointer-events-none absolute inset-0",
-                            sharpEdges ? "rounded-none" : "rounded-[28px]"
-                        )}
-                        style={{
-                            background: effectsEnabled
-                                ? `radial-gradient(circle at 32% 28%, color-mix(in oklab, var(--card) 42%, transparent), transparent 38%), radial-gradient(circle at 70% 72%, color-mix(in oklab, var(--primary) 12%, transparent), transparent 45%)`
-                                : undefined,
-                        }}
-                    />
-                    <div className="relative h-full w-full">
-                        {minimapDots}
-                        <div
-                            className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full"
-                            style={{
-                                left: `${((((-offset.x + window.innerWidth / 2) / zoom) - WORLD_MIN_X) / WORLD_WIDTH) * 100}%`,
-                                top: `${((((-offset.y + window.innerHeight / 2) / zoom) - WORLD_MIN_Y) / WORLD_HEIGHT) * 100}%`,
-                                width: '30px',
-                                height: '30px',
-                                background: `radial-gradient(circle, color-mix(in oklab, var(--primary) 25%, transparent) 0%, color-mix(in oklab, var(--primary) 14%, transparent) 45%, color-mix(in oklab, var(--primary) 6%, transparent) 70%, transparent 100%)`,
-                                filter: 'blur(2px)',
-                                boxShadow: `0 0 22px color-mix(in oklab, var(--primary) 19%, transparent)`,
-                            }}
-                        />
-                    </div>
-                </div>
+                />
             )}
 
             <div
